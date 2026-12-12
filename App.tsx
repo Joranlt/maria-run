@@ -3,7 +3,7 @@ import { Alert, AppState, Platform, SafeAreaView, ScrollView, StyleSheet, Text, 
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Notifications from "expo-notifications";
 import * as Speech from "expo-speech";
-import { AudioModule, setAudioModeAsync, useAudioPlayer } from "expo-audio";
+import { setAudioModeAsync, useAudioPlayer } from "expo-audio";
 import * as Location from "expo-location";
 import * as TaskManager from "expo-task-manager";
 import { isSupported, areActivitiesEnabled, startLiveActivity, updateLiveActivity, endLiveActivity } from "react-native-live-activity-kit";
@@ -11,9 +11,13 @@ import { isSupported, areActivitiesEnabled, startLiveActivity, updateLiveActivit
 const LOCATION_TASK = "maria-run-background-location";
 const STORAGE_KEY = "maria-run-programs-v1";
 const HISTORY_KEY = "maria-run-history-v1";
+const GPS_SESSION_KEY = "maria-run-gps-session-v1";
+const GPS_MIN_ACCURACY_METERS = 35;
 
 type Program = { id: string; name: string; warm: number; work: number; rest: number; rounds: number; cool: number };
 type Phase = { title: string; seconds: number; round?: number; kind: "warm" | "work" | "rest" | "cool" };
+type GpsPoint = { latitude: number; longitude: number; timestamp: number; accuracy?: number | null };
+type HistoryItem = { date: string; program: string; durationSeconds: number; distanceMeters: number; averagePaceSecondsPerKm: number | null };
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -24,19 +28,32 @@ Notifications.setNotificationHandler({
   }),
 });
 
-// The task must be defined at module scope so iOS can restore it in the background.
-TaskManager.defineTask(LOCATION_TASK, ({ data, error }) => {
-  if (error) return;
-  const locations = (data as any)?.locations ?? [];
-  // A production version will persist filtered GPS points here.
-  // This starter deliberately avoids logging or uploading location data.
-  void locations;
-});
-
-Notifications.setNotificationChannelAsync?.("workout", {
-  name: "Consignes de course",
-  importance: Notifications.AndroidImportance.HIGH,
-  sound: "default",
+// The task is registered at module scope so iOS can restore it while backgrounded.
+TaskManager.defineTask(LOCATION_TASK, async ({ data, error }) => {
+  if (error || !data) return;
+  const locations = (data as { locations?: Location.LocationObject[] }).locations ?? [];
+  if (!locations.length) return;
+  try {
+    const saved = await AsyncStorage.getItem(GPS_SESSION_KEY);
+    const points: GpsPoint[] = saved ? JSON.parse(saved) : [];
+    for (const location of locations) {
+      const { latitude, longitude, accuracy } = location.coords;
+      if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) continue;
+      if (accuracy != null && accuracy > GPS_MIN_ACCURACY_METERS) continue;
+      const previous = points[points.length - 1];
+      const next = { latitude, longitude, timestamp: location.timestamp, accuracy };
+      // Discard implausible GPS jumps (> 12 m/s) and near-duplicate fixes (< 2 m).
+      if (previous) {
+        const meters = distanceBetween(previous, next);
+        const elapsedSeconds = Math.max(0.1, (next.timestamp - previous.timestamp) / 1000);
+        if (meters < 2 || meters / elapsedSeconds > 12) continue;
+      }
+      points.push(next);
+    }
+    await AsyncStorage.setItem(GPS_SESSION_KEY, JSON.stringify(points));
+  } catch {
+    // Background location is best-effort; never crash the task on storage errors.
+  }
 });
 
 export default function App() {
@@ -55,12 +72,19 @@ export default function App() {
   const [status, setStatus] = useState("Prête à courir ?");
   const [gpsStatus, setGpsStatus] = useState("GPS non démarré");
   const [historyCount, setHistoryCount] = useState(0);
+  const [distanceMeters, setDistanceMeters] = useState(0);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+
   const deadlineRef = useRef<number | null>(null);
   const phaseIndexRef = useRef(0);
-  const phaseStartRef = useRef<number | null>(null);
   const phasesRef = useRef<Phase[]>([]);
   const notificationsRef = useRef<string[]>([]);
   const liveActivityIdRef = useRef<string | null>(null);
+  const workoutStartedAtRef = useRef<number | null>(null);
+  const pausedDurationRef = useRef(0);
+  const pauseStartedAtRef = useRef<number | null>(null);
+  const phaseTransitionLockRef = useRef(false);
+  const finishedRef = useRef(false);
   const beep = useAudioPlayer(require("./assets/beep.wav"));
 
   useEffect(() => {
@@ -77,36 +101,6 @@ export default function App() {
       });
     })().catch(() => setStatus("Impossible de charger les données"));
   }, []);
-
-  useEffect(() => {
-    if (!running || paused) return;
-    // Horloge unique basée sur une échéance absolue : pas de dérive et démarrage immédiat.
-    const id = setInterval(() => {
-      const deadline = deadlineRef.current;
-      if (!deadline) return;
-      const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-      setRemaining(left);
-      if (left <= 0) {
-        const next = phaseIndexRef.current + 1;
-        if (next >= phasesRef.current.length) {
-          void finishWorkout();
-        } else {
-          beginPhase(next);
-        }
-      }
-    }, 200);
-    return () => clearInterval(id);
-  }, [running, paused]);
-
-  useEffect(() => {
-    const sub = AppState.addEventListener("change", state => {
-      // Recalculate from absolute timestamps on resume; never count ticks as elapsed time.
-      if (state === "active" && running && !paused && deadlineRef.current) {
-        setRemaining(Math.max(0, Math.ceil((deadlineRef.current - Date.now()) / 1000)));
-      }
-    });
-    return () => sub.remove();
-  }, [running, paused]);
 
   const phases = useMemo(() => selected ? makePhases(selected) : [], [selected]);
 
@@ -136,18 +130,52 @@ export default function App() {
     setStatus("Programme enregistré ♡");
   }
 
-  async function scheduleCues(sequence: Phase[]) {
+  function phaseLabel(phase: Phase) {
+    return phase.kind === "work" ? "GO MARIA !" :
+      phase.kind === "rest" ? "REPOS MARIA" :
+      phase.kind === "warm" ? "ÉCHAUFFEMENT" : "RETOUR AU CALME";
+  }
+
+  function phaseStatus(phase: Phase) {
+    return phase.kind === "work" ? "INTENSE" :
+      phase.kind === "rest" ? "RÉCUPÉRATION" : "SÉANCE";
+  }
+
+  function phaseColor(phase: Phase) {
+    return phase.kind === "work" ? "#E77DA8" : "#A995D8";
+  }
+
+  async function updateActivityForPhase(phase: Phase, index: number) {
+    const id = liveActivityIdRef.current;
+    if (!id) return;
+    const total = phasesRef.current.reduce((sum, item) => sum + item.seconds, 0);
+    const completed = phasesRef.current.slice(0, index).reduce((sum, item) => sum + item.seconds, 0);
+    await updateLiveActivity(id, {
+      state: {
+        title: phaseLabel(phase),
+        subtitle: phase.round ? `Tour ${phase.round} / ${selected?.rounds ?? "—"}` : "Maria Run",
+        body: phase.kind === "work" ? "Effort intense" : phase.kind === "rest" ? "Récupération" : phase.title,
+        status: phaseStatus(phase),
+        date: Date.now() + phase.seconds * 1000,
+        progress: total > 0 ? completed / total : 0,
+        imageName: "figure.run",
+        tintColorHex: phaseColor(phase),
+        leading: phase.round ? `${phase.round}/${selected?.rounds ?? ""}` : "MARIA",
+        trailing: phase.kind === "work" ? "GO" : phase.kind === "rest" ? "REPOS" : "RUN",
+      },
+      alert: { title: phaseLabel(phase), body: phase.round ? `Tour ${phase.round}` : phase.title },
+    });
+  }
+
+  async function scheduleCues(sequence: Phase[], firstDeadline: number) {
     await Notifications.cancelAllScheduledNotificationsAsync();
     notificationsRef.current = [];
-    // Chaque alerte annonce la phase qui va commencer.
-    let cursor = Date.now();
+    let cursor = firstDeadline;
     for (let i = 1; i < sequence.length; i++) {
-      cursor += sequence[i - 1].seconds * 1000;
       const next = sequence[i];
       const title = next.kind === "work" ? "Go, Maria !" :
         next.kind === "rest" ? "Repos, Maria !" :
-        next.kind === "cool" ? "Retour au calme, Maria !" :
-        "Échauffement, Maria !";
+        next.kind === "cool" ? "Retour au calme, Maria !" : "Échauffement, Maria !";
       const body = next.round ? `Tour ${next.round} · ${next.kind === "work" ? "Effort intense" : "Récupération"}` : "Continue à ton rythme ♡";
       const customSound = next.kind === "work" ? "go-maria.wav" :
         next.kind === "rest" ? "repos-maria.wav" : "maria-transition.wav";
@@ -156,8 +184,8 @@ export default function App() {
         trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: new Date(cursor) },
       });
       notificationsRef.current.push(id);
+      cursor += next.seconds * 1000;
     }
-    cursor += sequence[sequence.length - 1].seconds * 1000;
     const endId = await Notifications.scheduleNotificationAsync({
       content: { title: "Bravo Maria !", body: "Ta séance est terminée ♡", sound: "maria-transition.wav" },
       trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: new Date(cursor) },
@@ -165,71 +193,91 @@ export default function App() {
     notificationsRef.current.push(endId);
   }
 
+  async function readGpsDistance() {
+    const saved = await AsyncStorage.getItem(GPS_SESSION_KEY);
+    const points: GpsPoint[] = saved ? JSON.parse(saved) : [];
+    let distance = 0;
+    for (let i = 1; i < points.length; i++) distance += distanceBetween(points[i - 1], points[i]);
+    return { points, distance };
+  }
+
   async function startGps() {
     const fg = await Location.requestForegroundPermissionsAsync();
     if (fg.status !== "granted") { setGpsStatus("Autorisation GPS refusée"); return; }
     const bg = await Location.requestBackgroundPermissionsAsync();
     if (bg.status !== "granted") { setGpsStatus("GPS en arrière-plan non autorisé"); return; }
-    const started = await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK);
-    if (!started) {
-      await Location.startLocationUpdatesAsync(LOCATION_TASK, {
-        accuracy: Location.Accuracy.BestForNavigation,
-        timeInterval: 1000,
-        distanceInterval: 2,
-        pausesUpdatesAutomatically: false,
-        showsBackgroundLocationIndicator: true,
-        foregroundService: { notificationTitle: "Maria Run", notificationBody: "Suivi GPS de ta séance en cours" },
-      });
-    }
-    setGpsStatus("Suivi GPS autorisé");
+
+    const existing = await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK);
+    if (existing) await Location.stopLocationUpdatesAsync(LOCATION_TASK);
+
+    await AsyncStorage.setItem(GPS_SESSION_KEY, "[]");
+    await Location.startLocationUpdatesAsync(LOCATION_TASK, {
+      accuracy: Location.Accuracy.BestForNavigation,
+      timeInterval: 1000,
+      distanceInterval: 2,
+      pausesUpdatesAutomatically: false,
+      showsBackgroundLocationIndicator: true,
+      activityType: Location.ActivityType.Fitness,
+      foregroundService: { notificationTitle: "Maria Run", notificationBody: "Suivi GPS de ta séance en cours" },
+    });
+    setGpsStatus("GPS actif · suivi de la distance");
   }
 
   async function startWorkout() {
     if (!selected || running) return;
     const sequence = makePhases(selected);
     if (!sequence.length) return;
-    // Initialiser la première phase AVANT d'activer l'effet du chronomètre.
+
     phasesRef.current = sequence;
     phaseIndexRef.current = 0;
+    phaseTransitionLockRef.current = false;
+    finishedRef.current = false;
+    workoutStartedAtRef.current = Date.now();
+    pausedDurationRef.current = 0;
+    pauseStartedAtRef.current = null;
+    setDistanceMeters(0);
+    setElapsedSeconds(0);
     setPaused(false);
-    beginPhase(0, sequence);
     setRunning(true);
-    setStatus("Séance en cours — le chronomètre est lancé.");
     liveActivityIdRef.current = null;
+
+    // Set first phase synchronously before starting the timer effect.
+    beginPhase(0, sequence);
+    const first = sequence[0];
+
     if (Platform.OS === "ios" && isSupported && areActivitiesEnabled()) {
       try {
-        const first = sequence[0];
-        const firstTitle = first.kind === "work" ? "GO MARIA !" :
-          first.kind === "rest" ? "REPOS MARIA" :
-          first.kind === "warm" ? "ÉCHAUFFEMENT" : "RETOUR AU CALME";
         const activity = await startLiveActivity({
           attributes: { name: selected.name },
           state: {
-            title: firstTitle,
+            title: phaseLabel(first),
             subtitle: first.round ? `Tour ${first.round} / ${selected.rounds}` : "Maria Run",
             body: first.kind === "work" ? "Effort intense" : first.kind === "rest" ? "Récupération" : first.title,
-            status: first.kind === "work" ? "INTENSE" : first.kind === "rest" ? "RÉCUPÉRATION" : "SÉANCE",
+            status: phaseStatus(first),
             date: Date.now() + first.seconds * 1000,
             progress: 0,
             imageName: "figure.run",
-            tintColorHex: first.kind === "work" ? "#E77DA8" : "#A995D8",
-            leading: first.round ? `${first.round}/${selected.rounds}` : "MARIA",
-            trailing: first.kind === "work" ? "GO" : first.kind === "rest" ? "REPOS" : "RUN"
-          }
+            tintColorHex: phaseColor(first),
+            leading: first.round ? ` ${first.round}/${selected.rounds}` : "MARIA",
+            trailing: first.kind === "work" ? "GO" : first.kind === "rest" ? "REPOS" : "RUN",
+          },
         });
         liveActivityIdRef.current = activity.id;
       } catch {
-        setStatus("Séance lancée · widget écran verrouillé indisponible.");
+        setStatus("Séance lancée · activité en direct indisponible.");
       }
     } else if (Platform.OS === "ios") {
       setStatus("Active les Activités en direct dans les réglages iOS.");
     }
+
     await setAudioModeAsync({
       playsInSilentMode: true,
       shouldPlayInBackground: true,
-      interruptionMode: "doNotMix"
+      interruptionMode: "doNotMix",
     }).catch(() => {});
-    await scheduleCues(sequence).catch(() => setStatus("Séance lancée ; alertes de secours indisponibles."));
+    await scheduleCues(sequence, deadlineRef.current ?? Date.now()).catch(() => {
+      setStatus("Séance lancée ; alertes programmées indisponibles.");
+    });
     await startGps().catch(() => setGpsStatus("GPS indisponible"));
   }
 
@@ -239,110 +287,149 @@ export default function App() {
     phaseIndexRef.current = index;
     setPhaseIndex(index);
     setRemaining(phase.seconds);
-    phaseStartRef.current = Date.now();
     deadlineRef.current = Date.now() + phase.seconds * 1000;
+    phaseTransitionLockRef.current = false;
     setStatus(phase.title + (phase.round ? ` · Tour ${phase.round}` : ""));
-    const headline =
-      phase.kind === "work" ? "GO MARIA !" :
-      phase.kind === "rest" ? "REPOS MARIA" :
-      phase.kind === "warm" ? "ÉCHAUFFEMENT" : "RETOUR AU CALME";
-    const liveState = {
-      title: headline,
-      subtitle: phase.round ? `Tour ${phase.round} / ${selected?.rounds ?? "—"}` : "Maria Run",
-      body: phase.kind === "work" ? "Effort intense" : phase.kind === "rest" ? "Récupération" : phase.title,
-      status: phase.kind === "work" ? "INTENSE" : phase.kind === "rest" ? "RÉCUPÉRATION" : "SÉANCE",
-      date: Date.now() + phase.seconds * 1000,
-      progress: 0,
-      imageName: "figure.run",
-      tintColorHex: phase.kind === "work" ? "#E77DA8" : "#A995D8",
-      leading: phase.round ? `${phase.round}/${selected?.rounds ?? ""}` : "MARIA",
-      trailing: phase.kind === "work" ? "GO" : phase.kind === "rest" ? "REPOS" : "RUN"
-    };
-    if (liveActivityIdRef.current) {
-      void updateLiveActivity(liveActivityIdRef.current, { state: liveState }).catch(() => {});
-    }
-    // Annonce parlée lorsque l'application est au premier plan.
-    // Les notifications programmées ci-dessus restent le signal de secours écran verrouillé.
-    const spokenMessage =
-      phase.kind === "work" ? "Go, Maria !" :
+
+    if (liveActivityIdRef.current) void updateActivityForPhase(phase, index).catch(() => {});
+
+    const spokenMessage = phase.kind === "work" ? "Go, Maria !" :
       phase.kind === "rest" ? "Repos, Maria !" :
-      phase.kind === "warm" ? "Échauffement terminé, Maria !" :
-      "Retour au calme, Maria !";
+      phase.kind === "warm" ? "Échauffement, Maria !" : "Retour au calme, Maria !";
     Speech.stop();
-    Speech.speak(spokenMessage, {
-      language: "fr-FR",
-      rate: 0.95,
-      pitch: 1.08,
-      volume: 1.0
-    });
-    // Le petit bip reste en complément pour rendre la transition plus perceptible.
+    Speech.speak(spokenMessage, { language: "fr-FR", rate: 0.95, pitch: 1.08, volume: 1.0 });
     try { beep.seekTo(0); beep.play(); } catch {}
   }
 
-  function advancePhase() {
-    const next = phaseIndexRef.current + 1;
-    if (next >= phasesRef.current.length) { void finishWorkout(); return; }
-    beginPhase(next);
+  function syncTimerToNow() {
+    if (!running || paused || !workoutStartedAtRef.current || !phasesRef.current.length) return;
+    const now = Date.now();
+    const sessionElapsed = Math.max(0, Math.floor((now - workoutStartedAtRef.current - pausedDurationRef.current) / 1000));
+    setElapsedSeconds(sessionElapsed);
+
+    let cumulative = 0;
+    let targetIndex = phasesRef.current.length - 1;
+    let phaseElapsed = 0;
+    for (let i = 0; i < phasesRef.current.length; i++) {
+      const duration = phasesRef.current[i].seconds;
+      if (sessionElapsed < cumulative + duration) {
+        targetIndex = i;
+        phaseElapsed = sessionElapsed - cumulative;
+        break;
+      }
+      cumulative += duration;
+    }
+
+    const completedDuration = phasesRef.current.slice(0, targetIndex).reduce((sum, p) => sum + p.seconds, 0);
+    const newRemaining = Math.max(0, phasesRef.current[targetIndex].seconds - phaseElapsed);
+    if (targetIndex !== phaseIndexRef.current) {
+      // The app may have slept through multiple intervals: jump to the phase that
+      // actually corresponds to elapsed wall time instead of replaying missed phases.
+      phaseIndexRef.current = targetIndex;
+      setPhaseIndex(targetIndex);
+      setStatus(phasesRef.current[targetIndex].title);
+      const phase = phasesRef.current[targetIndex];
+      if (liveActivityIdRef.current) void updateActivityForPhase(phase, targetIndex).catch(() => {});
+      Speech.stop();
+      Speech.speak(phase.kind === "work" ? "Go, Maria !" : phase.kind === "rest" ? "Repos, Maria !" : phase.title, {
+        language: "fr-FR", rate: 0.95, pitch: 1.08, volume: 1.0,
+      });
+    }
+    const endAt = (workoutStartedAtRef.current ?? now) + (completedDuration + phasesRef.current[targetIndex].seconds) * 1000 + pausedDurationRef.current;
+    deadlineRef.current = endAt;
+    setRemaining(newRemaining);
+
+    if (sessionElapsed >= phasesRef.current.reduce((sum, p) => sum + p.seconds, 0)) {
+      void finishWorkout();
+    }
   }
+
+  useEffect(() => {
+    if (!running || paused) return;
+    const id = setInterval(syncTimerToNow, 250);
+    return () => clearInterval(id);
+  }, [running, paused]);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", state => {
+      if (state === "active") syncTimerToNow();
+    });
+    return () => sub.remove();
+  }, [running, paused]);
+
+  useEffect(() => {
+    if (!running || paused) return;
+    const id = setInterval(() => {
+      readGpsDistance().then(({ distance }) => setDistanceMeters(distance)).catch(() => {});
+    }, 3000);
+    return () => clearInterval(id);
+  }, [running, paused]);
 
   async function pauseWorkout() {
     if (!running) return;
     if (!paused) {
+      syncTimerToNow();
       setPaused(true);
+      pauseStartedAtRef.current = Date.now();
       await Notifications.cancelAllScheduledNotificationsAsync();
       setStatus("Séance en pause");
       if (liveActivityIdRef.current) {
         await updateLiveActivity(liveActivityIdRef.current, {
-          state: { title: "PAUSE", subtitle: "Maria Run", body: "Séance en pause", status: "PAUSE", tintColorHex: "#A995D8" }
+          state: { title: "PAUSE", subtitle: "Maria Run", body: "Séance en pause", status: "PAUSE", tintColorHex: "#A995D8" },
         }).catch(() => {});
       }
     } else {
-      // Préparer d'abord la nouvelle échéance et les alertes, puis relancer l'horloge.
-      // Ainsi, le timer ne peut pas repartir avec l'ancienne échéance.
-      const current = phasesRef.current.slice(phaseIndexRef.current);
-      if (current.length) {
-        current[0] = { ...current[0], seconds: remaining };
-        await scheduleCues(current);
-      }
+      const pauseStarted = pauseStartedAtRef.current;
+      if (pauseStarted) pausedDurationRef.current += Date.now() - pauseStarted;
+      pauseStartedAtRef.current = null;
+      const phase = phasesRef.current[phaseIndexRef.current];
       deadlineRef.current = Date.now() + remaining * 1000;
+      if (phase) {
+        const future = [{ ...phase, seconds: remaining }, ...phasesRef.current.slice(phaseIndexRef.current + 1)];
+        await scheduleCues(future, deadlineRef.current);
+        if (liveActivityIdRef.current) await updateActivityForPhase({ ...phase, seconds: remaining }, phaseIndexRef.current).catch(() => {});
+      }
       setStatus("On reprend !");
       setPaused(false);
-      setRunning(true);
-      const phase = phasesRef.current[phaseIndexRef.current];
-      if (liveActivityIdRef.current && phase) {
-        const headline = phase.kind === "work" ? "GO MARIA !" : phase.kind === "rest" ? "REPOS MARIA" : phase.title.toUpperCase();
-        await updateLiveActivity(liveActivityIdRef.current, {
-          state: {
-            title: headline,
-            subtitle: phase.round ? `Tour ${phase.round} / ${selected?.rounds ?? "—"}` : "Maria Run",
-            body: phase.kind === "work" ? "Effort intense" : phase.kind === "rest" ? "Récupération" : phase.title,
-            status: phase.kind === "work" ? "INTENSE" : phase.kind === "rest" ? "RÉCUPÉRATION" : "SÉANCE",
-            date: Date.now() + remaining * 1000,
-            progress: 0,
-            imageName: "figure.run",
-            tintColorHex: phase.kind === "work" ? "#E77DA8" : "#A995D8",
-            leading: phase.round ? `${phase.round}/${selected?.rounds ?? ""}` : "MARIA",
-            trailing: phase.kind === "work" ? "GO" : phase.kind === "rest" ? "REPOS" : "RUN"
-          }
-        }).catch(() => {});
-      }
     }
   }
 
   async function finishWorkout() {
-    setRunning(false); setPaused(false); deadlineRef.current = null;
+    if (finishedRef.current) return;
+    finishedRef.current = true;
+    const now = Date.now();
+    const startedAt = workoutStartedAtRef.current;
+    const activeElapsed = startedAt
+      ? Math.max(0, Math.floor((now - startedAt - pausedDurationRef.current - (pauseStartedAtRef.current ? now - pauseStartedAtRef.current : 0)) / 1000))
+      : 0;
+
+    setRunning(false);
+    setPaused(false);
+    deadlineRef.current = null;
     await Notifications.cancelAllScheduledNotificationsAsync();
     if (liveActivityIdRef.current) {
       await endLiveActivity(liveActivityIdRef.current, {
         state: { title: "BRAVO MARIA !", subtitle: "Séance terminée ♡", status: "TERMINÉ", progress: 1, tintColorHex: "#E77DA8" },
-        dismissalPolicy: "default"
+        dismissalPolicy: "default",
       }).catch(() => {});
       liveActivityIdRef.current = null;
     }
+
     const started = await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK).catch(() => false);
-    if (started) await Location.stopLocationUpdatesAsync(LOCATION_TASK);
-    const item = { date: new Date().toISOString(), program: selected?.name ?? "Séance", durationSeconds: phasesRef.current.reduce((s,p)=>s+p.seconds,0) };
-    const old = JSON.parse((await AsyncStorage.getItem(HISTORY_KEY)) || "[]");
+    if (started) await Location.stopLocationUpdatesAsync(LOCATION_TASK).catch(() => {});
+    const { distance } = await readGpsDistance().catch(() => ({ points: [], distance: 0 }));
+    setDistanceMeters(distance);
+    setElapsedSeconds(activeElapsed);
+    setGpsStatus("Séance terminée");
+    const pace = distance >= 50 && activeElapsed > 0 ? activeElapsed / (distance / 1000) : null;
+    const item: HistoryItem = {
+      date: new Date().toISOString(),
+      program: selected?.name ?? "Séance",
+      durationSeconds: activeElapsed,
+      distanceMeters: Math.round(distance),
+      averagePaceSecondsPerKm: pace == null ? null : Math.round(pace),
+    };
+    const old: HistoryItem[] = JSON.parse((await AsyncStorage.getItem(HISTORY_KEY)) || "[]");
     old.unshift(item);
     await AsyncStorage.setItem(HISTORY_KEY, JSON.stringify(old));
     setHistoryCount(old.length);
@@ -350,34 +437,37 @@ export default function App() {
   }
 
   const current = phasesRef.current[phaseIndex];
-  const clock = `${Math.floor(remaining/60).toString().padStart(2,"0")}:${(remaining%60).toString().padStart(2,"0")}`;
+  const clock = `${Math.floor(remaining / 60).toString().padStart(2, "0")}:${(remaining % 60).toString().padStart(2, "0")}`;
+  const paceText = distanceMeters >= 50 && elapsedSeconds > 0
+    ? formatPace(elapsedSeconds / (distanceMeters / 1000))
+    : "—";
 
   return (
     <SafeAreaView style={styles.safe}>
       <ScrollView contentContainerStyle={styles.container}>
-        <Text style={styles.brand}>maria<Text style={{color:"#E77DA8"}}>run</Text> ✿</Text>
+        <Text style={styles.brand}>maria<Text style={{ color: "#E77DA8" }}>run</Text> ✿</Text>
         <Text style={styles.subtitle}>TON RYTHME, TA COURSE</Text>
         <View style={styles.hero}><Text style={styles.heroSmall}>BIENVENUE MARIA</Text><Text style={styles.heroTitle}>Chaque foulée{"\n"}te fait avancer.</Text><Text style={styles.heroCopy}>Ton espace running, pensé rien que pour toi ♡</Text></View>
 
         <Text style={styles.heading}>Créer un fractionné</Text>
         <View style={styles.card}>
-          <Field label="Nom du programme" value={name} onChange={setName}/>
+          <Field label="Nom du programme" value={name} onChange={setName} />
           <View style={styles.row}>
-            <Field label="Échauffement (min)" value={warm} onChange={setWarm} numeric/>
-            <Field label="Effort (sec)" value={work} onChange={setWork} numeric/>
+            <Field label="Échauffement (min)" value={warm} onChange={setWarm} numeric />
+            <Field label="Effort (sec)" value={work} onChange={setWork} numeric />
           </View>
           <View style={styles.row}>
-            <Field label="Récupération (sec)" value={rest} onChange={setRest} numeric/>
-            <Field label="Nombre de tours" value={rounds} onChange={setRounds} numeric/>
+            <Field label="Récupération (sec)" value={rest} onChange={setRest} numeric />
+            <Field label="Nombre de tours" value={rounds} onChange={setRounds} numeric />
           </View>
-          <Field label="Retour au calme (min)" value={cool} onChange={setCool} numeric/>
-          <Action title="Enregistrer le programme" onPress={saveProgram}/>
+          <Field label="Retour au calme (min)" value={cool} onChange={setCool} numeric />
+          <Action title="Enregistrer le programme" onPress={saveProgram} />
         </View>
 
         <Text style={styles.heading}>Mes programmes</Text>
         {programs.length === 0 ? <Text style={styles.muted}>Crée ton premier entraînement juste au-dessus.</Text> :
-          programs.map(p => <TouchableOpacity key={p.id} style={[styles.program, selected?.id===p.id && styles.selected]} onPress={()=>setSelected(p)}>
-            <View style={{flex:1}}><Text style={styles.programName}>{p.name}</Text><Text style={styles.muted}>{p.rounds} tours · {p.work}s effort / {p.rest}s récup</Text></View><Text style={styles.pick}>{selected?.id===p.id ? "CHOISI ✓" : "CHOISIR"}</Text>
+          programs.map(p => <TouchableOpacity key={p.id} style={[styles.program, selected?.id === p.id && styles.selected]} onPress={() => setSelected(p)}>
+            <View style={{ flex: 1 }}><Text style={styles.programName}>{p.name}</Text><Text style={styles.muted}>{p.rounds} tours · {p.work}s effort / {p.rest}s récup</Text></View><Text style={styles.pick}>{selected?.id === p.id ? "CHOISI ✓" : "CHOISIR"}</Text>
           </TouchableOpacity>)}
 
         <Text style={styles.heading}>Séance en cours</Text>
@@ -385,40 +475,68 @@ export default function App() {
           <Text style={styles.phase}>{current?.title ?? status}</Text>
           <Text style={styles.clock}>{running ? clock : "00:00"}</Text>
           <Text style={styles.muted}>{current?.round ? `Tour ${current.round}` : status}</Text>
-          {!running ? <Action title={selected ? "Démarrer ma séance" : "Choisis un programme"} disabled={!selected} onPress={startWorkout}/> :
-            <View style={styles.row}><Action title={paused ? "Reprendre" : "Pause"} onPress={pauseWorkout}/><Action title="Terminer" secondary onPress={finishWorkout}/></View>}
+          {!running ? <Action title={selected ? "Démarrer ma séance" : "Choisis un programme"} disabled={!selected} onPress={startWorkout} /> :
+            <View style={styles.row}><Action title={paused ? "Reprendre" : "Pause"} onPress={pauseWorkout} /><Action title="Terminer" secondary onPress={finishWorkout} /></View>}
         </View>
         <View style={styles.card}>
           <Text style={styles.programName}>Suivi de la séance</Text>
           <Text style={styles.muted}>{gpsStatus}</Text>
+          <View style={styles.statsRow}>
+            <View style={styles.stat}><Text style={styles.statValue}>{(distanceMeters / 1000).toFixed(2)} km</Text><Text style={styles.muted}>Distance</Text></View>
+            <View style={styles.stat}><Text style={styles.statValue}>{paceText}/km</Text><Text style={styles.muted}>Allure moyenne</Text></View>
+            <View style={styles.stat}><Text style={styles.statValue}>{formatDuration(elapsedSeconds)}</Text><Text style={styles.muted}>Temps réel</Text></View>
+          </View>
           <Text style={styles.muted}>Historique enregistré : {historyCount} séance(s)</Text>
-          <Text style={styles.note}>Les notifications servent actuellement de consignes de secours sur écran verrouillé. Le widget de séance (Activité en direct Apple) sera ajouté dans une prochaine version native.</Text>
+          <Text style={styles.note}>Le suivi GPS nécessite l'autorisation de localisation en arrière-plan. Les sons de transition sont programmés par notifications ; leur diffusion dépend aussi des réglages iOS.</Text>
         </View>
       </ScrollView>
     </SafeAreaView>
   );
 }
 
-function Field({label,value,onChange,numeric=false}:{label:string;value:string;onChange:(v:string)=>void;numeric?:boolean}) {
-  return <View style={{flex:1,marginBottom:12}}><Text style={styles.label}>{label}</Text><TextInput value={value} onChangeText={onChange} keyboardType={numeric?"number-pad":"default"} style={styles.input}/></View>;
+function distanceBetween(a: Pick<GpsPoint, "latitude" | "longitude">, b: Pick<GpsPoint, "latitude" | "longitude">) {
+  const toRad = (degrees: number) => degrees * Math.PI / 180;
+  const dLat = toRad(b.latitude - a.latitude);
+  const dLon = toRad(b.longitude - a.longitude);
+  const lat1 = toRad(a.latitude);
+  const lat2 = toRad(b.latitude);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+  return 6371000 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
 }
-function Action({title,onPress,secondary=false,disabled=false}:{title:string;onPress:()=>void;secondary?:boolean;disabled?:boolean}) {
-  return <TouchableOpacity disabled={disabled} onPress={onPress} style={[styles.button,secondary&&styles.buttonSecondary,disabled&&{opacity:.4}]}><Text style={[styles.buttonText,secondary&&{color:"#A64E78"}]}>{title}</Text></TouchableOpacity>;
+
+function formatPace(secondsPerKm: number) {
+  if (!Number.isFinite(secondsPerKm) || secondsPerKm <= 0) return "—";
+  const total = Math.round(secondsPerKm);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+function formatDuration(seconds: number) {
+  const safe = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(safe / 60).toString().padStart(2, "0")}:${(safe % 60).toString().padStart(2, "0")}`;
+}
+
+function Field({ label, value, onChange, numeric = false }: { label: string; value: string; onChange: (v: string) => void; numeric?: boolean }) {
+  return <View style={{ flex: 1, marginBottom: 12 }}><Text style={styles.label}>{label}</Text><TextInput value={value} onChangeText={onChange} keyboardType={numeric ? "number-pad" : "default"} style={styles.input} /></View>;
+}
+function Action({ title, onPress, secondary = false, disabled = false }: { title: string; onPress: () => void; secondary?: boolean; disabled?: boolean }) {
+  return <TouchableOpacity disabled={disabled} onPress={onPress} style={[styles.button, secondary && styles.buttonSecondary, disabled && { opacity: .4 }]}><Text style={[styles.buttonText, secondary && { color: "#A64E78" }]}>{title}</Text></TouchableOpacity>;
 }
 const styles = StyleSheet.create({
-  safe:{flex:1,backgroundColor:"#FFF9FC"},container:{padding:20,paddingBottom:50},
-  brand:{fontSize:30,fontWeight:"900",letterSpacing:-1,color:"#30283A"},subtitle:{fontSize:10,letterSpacing:2,color:"#948694",marginTop:1,marginBottom:18},
-  hero:{backgroundColor:"#E991B4",borderRadius:24,padding:22,marginBottom:24},
-  heroSmall:{fontSize:11,color:"#FFF",fontWeight:"800",letterSpacing:1.5},heroTitle:{fontSize:30,lineHeight:34,color:"#FFF",fontWeight:"900",marginVertical:10},heroCopy:{color:"#FFF",fontSize:13},
-  heading:{fontSize:19,fontWeight:"900",color:"#30283A",marginTop:12,marginBottom:12},
-  card:{backgroundColor:"#FFF",borderColor:"#F0DCE6",borderWidth:1,borderRadius:20,padding:16,marginBottom:12},
-  row:{flexDirection:"row",gap:10},label:{fontSize:11,color:"#8A8190",fontWeight:"800",marginBottom:6},
-  input:{backgroundColor:"#FFFAFC",borderColor:"#F0DCE6",borderWidth:1,borderRadius:11,padding:11,color:"#30283A",fontSize:15},
-  button:{backgroundColor:"#E77DA8",borderRadius:13,padding:14,alignItems:"center",justifyContent:"center",flex:1,marginTop:6},
-  buttonSecondary:{backgroundColor:"#F9EAF1"},buttonText:{color:"#FFF",fontWeight:"900"},
-  program:{backgroundColor:"#FFF",borderWidth:1,borderColor:"#F0DCE6",borderRadius:15,padding:14,marginBottom:9,flexDirection:"row",alignItems:"center"},
-  selected:{borderColor:"#E77DA8",backgroundColor:"#FFF5F9"},programName:{fontSize:15,fontWeight:"900",color:"#30283A"},pick:{fontSize:10,color:"#C25E8A",fontWeight:"900"},
-  muted:{fontSize:12,color:"#8A8190",marginTop:5},phase:{fontSize:13,color:"#C25E8A",fontWeight:"900",letterSpacing:1,textAlign:"center",textTransform:"uppercase"},
-  clock:{fontSize:64,fontWeight:"900",letterSpacing:-3,textAlign:"center",color:"#30283A",marginVertical:6},
-  note:{fontSize:11,color:"#A18E9B",lineHeight:16,marginTop:12}
+  safe: { flex: 1, backgroundColor: "#FFF9FC" }, container: { padding: 20, paddingBottom: 50 },
+  brand: { fontSize: 30, fontWeight: "900", letterSpacing: -1, color: "#30283A" }, subtitle: { fontSize: 10, letterSpacing: 2, color: "#948694", marginTop: 1, marginBottom: 18 },
+  hero: { backgroundColor: "#E991B4", borderRadius: 24, padding: 22, marginBottom: 24 },
+  heroSmall: { fontSize: 11, color: "#FFF", fontWeight: "800", letterSpacing: 1.5 }, heroTitle: { fontSize: 30, lineHeight: 34, color: "#FFF", fontWeight: "900", marginVertical: 10 }, heroCopy: { color: "#FFF", fontSize: 13 },
+  heading: { fontSize: 19, fontWeight: "900", color: "#30283A", marginTop: 12, marginBottom: 12 },
+  card: { backgroundColor: "#FFF", borderColor: "#F0DCE6", borderWidth: 1, borderRadius: 20, padding: 16, marginBottom: 12 },
+  row: { flexDirection: "row", gap: 10 }, label: { fontSize: 11, color: "#8A8190", fontWeight: "800", marginBottom: 6 },
+  input: { backgroundColor: "#FFFAFC", borderColor: "#F0DCE6", borderWidth: 1, borderRadius: 11, padding: 11, color: "#30283A", fontSize: 15 },
+  button: { backgroundColor: "#E77DA8", borderRadius: 13, padding: 14, alignItems: "center", justifyContent: "center", flex: 1, marginTop: 6 },
+  buttonSecondary: { backgroundColor: "#F9EAF1" }, buttonText: { color: "#FFF", fontWeight: "900" },
+  program: { backgroundColor: "#FFF", borderWidth: 1, borderColor: "#F0DCE6", borderRadius: 15, padding: 14, marginBottom: 9, flexDirection: "row", alignItems: "center" },
+  selected: { borderColor: "#E77DA8", backgroundColor: "#FFF5F9" }, programName: { fontSize: 15, fontWeight: "900", color: "#30283A" }, pick: { fontSize: 10, color: "#C25E8A", fontWeight: "900" },
+  muted: { fontSize: 12, color: "#8A8190", marginTop: 5 }, phase: { fontSize: 13, color: "#C25E8A", fontWeight: "900", letterSpacing: 1, textAlign: "center", textTransform: "uppercase" },
+  clock: { fontSize: 64, fontWeight: "900", letterSpacing: -3, textAlign: "center", color: "#30283A", marginVertical: 6 },
+  note: { fontSize: 11, color: "#A18E9B", lineHeight: 16, marginTop: 12 },
+  statsRow: { flexDirection: "row", justifyContent: "space-between", marginTop: 14, marginBottom: 8, gap: 8 },
+  stat: { flex: 1, alignItems: "center" }, statValue: { fontSize: 15, fontWeight: "900", color: "#30283A" },
 });
