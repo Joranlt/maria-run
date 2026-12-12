@@ -72,6 +72,7 @@ export default function App() {
   const [status, setStatus] = useState("Prête à courir ?");
   const [gpsStatus, setGpsStatus] = useState("GPS non démarré");
   const [historyCount, setHistoryCount] = useState(0);
+  const [history, setHistory] = useState<HistoryItem[]>([]);
   const [distanceMeters, setDistanceMeters] = useState(0);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
 
@@ -92,7 +93,11 @@ export default function App() {
       const saved = await AsyncStorage.getItem(STORAGE_KEY);
       if (saved) setPrograms(JSON.parse(saved));
       const hist = await AsyncStorage.getItem(HISTORY_KEY);
-      if (hist) setHistoryCount(JSON.parse(hist).length);
+      if (hist) {
+        const parsedHistory: HistoryItem[] = JSON.parse(hist);
+        setHistory(parsedHistory);
+        setHistoryCount(parsedHistory.length);
+      }
       await Notifications.requestPermissionsAsync();
       await setAudioModeAsync({
         playsInSilentMode: true,
@@ -336,6 +341,7 @@ export default function App() {
       Speech.speak(phase.kind === "work" ? "Go, Maria !" : phase.kind === "rest" ? "Repos, Maria !" : phase.title, {
         language: "fr-FR", rate: 0.95, pitch: 1.08, volume: 1.0,
       });
+      try { beep.seekTo(0); beep.play(); } catch {}
     }
     const endAt = (workoutStartedAtRef.current ?? now) + (completedDuration + phasesRef.current[targetIndex].seconds) * 1000 + pausedDurationRef.current;
     deadlineRef.current = endAt;
@@ -442,6 +448,7 @@ export default function App() {
     const old: HistoryItem[] = JSON.parse((await AsyncStorage.getItem(HISTORY_KEY)) || "[]");
     old.unshift(item);
     await AsyncStorage.setItem(HISTORY_KEY, JSON.stringify(old));
+    setHistory(old);
     setHistoryCount(old.length);
     setStatus("Bravo Maria, séance terminée ♡");
   }
@@ -497,6 +504,19 @@ export default function App() {
             <View style={styles.stat}><Text style={styles.statValue}>{formatDuration(elapsedSeconds)}</Text><Text style={styles.muted}>Temps réel</Text></View>
           </View>
           <Text style={styles.muted}>Historique enregistré : {historyCount} séance(s)</Text>
+          {history.length > 0 && <View style={styles.historyList}>
+            <Text style={styles.historyHeading}>Dernières séances</Text>
+            {history.slice(0, 5).map((item, index) => {
+              const meters = Number(item.distanceMeters ?? 0);
+              const pace = item.averagePaceSecondsPerKm != null ? formatPace(item.averagePaceSecondsPerKm) : "—";
+              return (
+                <View key={`${item.date}-${index}`} style={styles.historyItem}>
+                  <Text style={styles.historyName}>{item.program}</Text>
+                  <Text style={styles.muted}>{formatDate(item.date)} · {formatDuration(item.durationSeconds)} · {(meters / 1000).toFixed(2)} km · {pace}/km</Text>
+                </View>
+              );
+            })}
+          </View>}
           <Text style={styles.note}>Le suivi GPS nécessite l'autorisation de localisation en arrière-plan. Les sons de transition sont programmés par notifications ; leur diffusion dépend aussi des réglages iOS.</Text>
         </View>
       </ScrollView>
@@ -525,6 +545,11 @@ function formatDuration(seconds: number) {
   return `${Math.floor(safe / 60).toString().padStart(2, "0")}:${(safe % 60).toString().padStart(2, "0")}`;
 }
 
+function formatDate(value: string) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "Date inconnue" : date.toLocaleDateString("fr-FR", { day: "2-digit", month: "short", year: "numeric" });
+}
+
 function Field({ label, value, onChange, numeric = false }: { label: string; value: string; onChange: (v: string) => void; numeric?: boolean }) {
   return <View style={{ flex: 1, marginBottom: 12 }}><Text style={styles.label}>{label}</Text><TextInput value={value} onChangeText={onChange} keyboardType={numeric ? "number-pad" : "default"} style={styles.input} /></View>;
 }
@@ -549,4 +574,8 @@ const styles = StyleSheet.create({
   note: { fontSize: 11, color: "#A18E9B", lineHeight: 16, marginTop: 12 },
   statsRow: { flexDirection: "row", justifyContent: "space-between", marginTop: 14, marginBottom: 8, gap: 8 },
   stat: { flex: 1, alignItems: "center" }, statValue: { fontSize: 15, fontWeight: "900", color: "#30283A" },
+  historyList: { marginTop: 12, borderTopWidth: 1, borderTopColor: "#F0DCE6", paddingTop: 10 },
+  historyHeading: { fontSize: 12, fontWeight: "900", color: "#30283A", marginBottom: 8 },
+  historyItem: { paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: "#F7EAF0" },
+  historyName: { fontSize: 13, fontWeight: "800", color: "#30283A" },
 });
