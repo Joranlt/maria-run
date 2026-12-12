@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, AppState, Platform, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Notifications from "expo-notifications";
-import * as Speech from "expo-speech";
 import { setAudioModeAsync, useAudioPlayer } from "expo-audio";
 import * as Location from "expo-location";
 import * as TaskManager from "expo-task-manager";
@@ -86,7 +85,10 @@ export default function App() {
   const pausedDurationRef = useRef(0);
   const pauseStartedAtRef = useRef<number | null>(null);
   const finishedRef = useRef(false);
-  const beep = useAudioPlayer(require("./assets/beep.wav"));
+  // These same short voice clips are used in-app and as native notification sounds
+  // so Maria hears the same coach cues with the phone unlocked or locked.
+  const goVoice = useAudioPlayer(require("./assets/go-maria.wav"));
+  const recoveryVoice = useAudioPlayer(require("./assets/repos-maria.wav"));
 
   useEffect(() => {
     (async () => {
@@ -150,6 +152,18 @@ export default function App() {
     return phase.kind === "work" ? "#E77DA8" : "#A995D8";
   }
 
+  function playPhaseVoice(phase: Phase) {
+    const player = phase.kind === "work" ? goVoice :
+      phase.kind === "rest" || phase.kind === "cool" ? recoveryVoice : null;
+    if (!player) return;
+    try {
+      player.seekTo(0);
+      player.play();
+    } catch {
+      // The scheduled native notification remains the fallback when the app is backgrounded.
+    }
+  }
+
   async function updateActivityForPhase(phase: Phase, index: number) {
     const id = liveActivityIdRef.current;
     if (!id) return;
@@ -178,12 +192,11 @@ export default function App() {
     let cursor = firstDeadline;
     for (let i = 1; i < sequence.length; i++) {
       const next = sequence[i];
-      const title = next.kind === "work" ? "Go, Maria !" :
-        next.kind === "rest" ? "Repos, Maria !" :
-        next.kind === "cool" ? "Retour au calme, Maria !" : "Échauffement, Maria !";
+      const title = next.kind === "work" ? "Allez Maria, on accélère !" :
+        next.kind === "rest" || next.kind === "cool" ? "On ralentit, Maria." : "Échauffement, Maria !";
       const body = next.round ? `Tour ${next.round} · ${next.kind === "work" ? "Effort intense" : "Récupération"}` : "Continue à ton rythme ♡";
       const customSound = next.kind === "work" ? "go-maria.wav" :
-        next.kind === "rest" ? "repos-maria.wav" : "maria-transition.wav";
+        next.kind === "rest" || next.kind === "cool" ? "repos-maria.wav" : "maria-transition.wav";
       const id = await Notifications.scheduleNotificationAsync({
         content: { title, body, sound: customSound },
         trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: new Date(cursor) },
@@ -300,12 +313,7 @@ export default function App() {
 
     if (liveActivityIdRef.current) void updateActivityForPhase(phase, index).catch(() => {});
 
-    const spokenMessage = phase.kind === "work" ? "Go, Maria !" :
-      phase.kind === "rest" ? "Repos, Maria !" :
-      phase.kind === "warm" ? "Échauffement, Maria !" : "Retour au calme, Maria !";
-    Speech.stop();
-    Speech.speak(spokenMessage, { language: "fr-FR", rate: 0.95, pitch: 1.08, volume: 1.0 });
-    try { beep.seekTo(0); beep.play(); } catch {}
+    playPhaseVoice(phase);
   }
 
   function syncTimerToNow() {
@@ -337,11 +345,7 @@ export default function App() {
       setStatus(phasesRef.current[targetIndex].title);
       const phase = phasesRef.current[targetIndex];
       if (liveActivityIdRef.current) void updateActivityForPhase(phase, targetIndex).catch(() => {});
-      Speech.stop();
-      Speech.speak(phase.kind === "work" ? "Go, Maria !" : phase.kind === "rest" ? "Repos, Maria !" : phase.title, {
-        language: "fr-FR", rate: 0.95, pitch: 1.08, volume: 1.0,
-      });
-      try { beep.seekTo(0); beep.play(); } catch {}
+      playPhaseVoice(phase);
     }
     const endAt = (workoutStartedAtRef.current ?? now) + (completedDuration + phasesRef.current[targetIndex].seconds) * 1000 + pausedDurationRef.current;
     deadlineRef.current = endAt;
