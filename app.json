@@ -1,0 +1,86 @@
+{
+  "expo": {
+    "name": "Maria Run",
+    "slug": "maria-run",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "scheme": "mariarun",
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.mariarun.app",
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "Maria Run utilise ta position pour mesurer la distance et l'allure pendant tes séances.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "Maria Run utilise ta position pendant une séance active, même lorsque l'écran est verrouillé, pour suivre ton parcours.",
+        "NSSupportsLiveActivities": true,
+        "UIBackgroundModes": [
+          "audio",
+          "location"
+        ]
+      }
+    },
+    "plugins": [
+      [
+        "expo-audio",
+        {
+          "enableBackgroundPlayback": true,
+          "enableBackgroundRecording": false
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Autoriser Maria Run à mesurer ta distance et ton allure pendant la course.",
+          "locationAlwaysAndWhenInUsePermission": "Autoriser Maria Run à suivre ta course lorsque l'écran est verrouillé.",
+          "isIosBackgroundLocationEnabled": true,
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "sounds": [
+            "./assets/go-maria.wav",
+            "./assets/repos-maria.wav",
+            "./assets/maria-transition.wav"
+          ]
+        }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "ios": {
+            "deploymentTarget": "16.4"
+          }
+        }
+      ],
+      [
+        "react-native-live-activity-kit",
+        {
+          "widgetName": "MariaRunLiveActivity",
+          "deploymentTarget": "16.2",
+          "enablePush": false
+        }
+      ],
+      "expo-asset"
+    ],
+    "extra": {
+      "eas": {
+        "build": {
+          "experimental": {
+            "ios": {
+              "appExtensions": [
+                {
+                  "targetName": "MariaRunLiveActivity",
+                  "bundleIdentifier": "com.mariarun.app.MariaRunLiveActivity"
+                }
+              ]
+            }
+          }
+        },
+        "projectId": "1e5a36d5-0cb9-42c7-aabc-d8058a1c594d"
+      }
+    }
+  }
+}

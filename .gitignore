@@ -1,0 +1,14 @@
+node_modules/
+.expo/
+dist/
+web-build/
+.env
+.env.*
+!.env.example
+credentials.json
+*.p8
+*.p12
+*.mobileprovision
+*.jks
+.DS_Store
+.claude/
