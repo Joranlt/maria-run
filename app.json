@@ -15,8 +15,6 @@
         "NSSupportsLiveActivities": true,
         "UIBackgroundModes": [
           "audio",
-          "location",
-          "audio",
           "location"
         ]
       }
@@ -61,7 +59,7 @@
         "react-native-live-activity-kit",
         {
           "widgetName": "MariaRunLiveActivity",
-          "deploymentTarget": "16.2",
+          "deploymentTarget": "16.4",
           "enablePush": false
         }
       ],
