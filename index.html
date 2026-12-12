@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f7e8ef">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Maria Run">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.svg">
+<title>Maria Run</title>
+<style>
+:root{--pink:#e77da8;--coral:#ff806f;--lilac:#a995d8;--ink:#30283a;--muted:#8a8190;--paper:#fffafd;--line:#f0dce6;--soft:#f9edf2}
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(180deg,#f9edf3 0,#fffafd 42%);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+header{padding:calc(18px + env(safe-area-inset-top)) 20px 12px;display:flex;justify-content:space-between;align-items:center}
+.brand{font-size:25px;font-weight:900;letter-spacing:-1px}.brand span{color:var(--pink)}.tag{font-size:11px;color:var(--muted);letter-spacing:1.6px;text-transform:uppercase;margin-top:3px}
+main{padding:8px 17px 100px;max-width:620px;margin:auto}.hero{background:linear-gradient(135deg,#eea2bf,#f58b83);border-radius:26px;padding:22px;color:white;box-shadow:0 12px 30px #e77da833}
+.hero small{opacity:.9;letter-spacing:1px;text-transform:uppercase}.hero h1{font-size:29px;line-height:1.05;margin:10px 0}.hero p{margin:0;opacity:.92;font-size:14px}
+.tabs{position:fixed;bottom:0;left:0;right:0;background:#fffdfdF2;backdrop-filter:blur(16px);border-top:1px solid var(--line);display:flex;justify-content:space-around;padding:10px 6px calc(10px + env(safe-area-inset-bottom));z-index:5}
+.tabs button{border:0;background:none;color:#9c8d99;font-size:11px;font-weight:700;padding:5px;display:flex;flex-direction:column;align-items:center;gap:4px}.tabs button b{font-size:20px}.tabs button.active{color:var(--pink)}
+.page{display:none}.page.active{display:block}.section-title{font-size:18px;margin:22px 2px 12px;font-weight:850}
+.card{background:white;border:1px solid var(--line);border-radius:20px;padding:16px;margin:12px 0;box-shadow:0 5px 18px #50304808}
+label{display:block;font-size:12px;color:var(--muted);font-weight:750;margin:0 0 7px}
+input{width:100%;border:1px solid var(--line);background:#fffafd;border-radius:12px;padding:12px;font-size:16px;color:var(--ink);outline:none}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.field{margin:12px 0}
+button.primary{background:var(--pink);color:white;border:0;border-radius:14px;padding:14px 18px;font-size:15px;font-weight:800;width:100%;box-shadow:0 6px 15px #e77da833}
+button.secondary{background:var(--soft);color:#a64e78;border:1px solid var(--line);border-radius:12px;padding:11px 14px;font-weight:750}
+button.danger{background:#fff0ee;color:#c45d53;border:1px solid #f4d6d2;border-radius:12px;padding:11px 14px;font-weight:750}
+.row{display:flex;align-items:center;justify-content:space-between;gap:10px}.muted{color:var(--muted);font-size:13px}.pill{font-size:11px;font-weight:800;background:#fae8f0;color:#b4547e;padding:6px 9px;border-radius:30px}
+#timerView{display:none;text-align:center;padding-top:16px}#timerView.show{display:block}.phase{font-weight:900;letter-spacing:2px;color:var(--pink);font-size:14px;text-transform:uppercase}.clock{font-size:76px;font-weight:900;letter-spacing:-5px;margin:18px 0 8px;font-variant-numeric:tabular-nums}.round{font-size:15px;color:var(--muted);font-weight:700}.timer-ring{width:255px;height:255px;border:9px solid #f7e6ed;border-top-color:var(--pink);border-right-color:var(--coral);border-radius:50%;margin:20px auto;display:flex;align-items:center;justify-content:center;flex-direction:column}
+.timer-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:20px}.statgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.stat{background:#fff6fa;border-radius:14px;padding:12px 8px;text-align:center}.stat strong{font-size:19px;display:block}.stat span{font-size:10px;color:var(--muted);text-transform:uppercase}
+.program{display:flex;justify-content:space-between;align-items:center;gap:10px}.program h3{margin:0 0 5px;font-size:15px}.history-item{border-bottom:1px solid var(--line);padding:13px 0}.history-item:last-child{border:0}
+.empty{text-align:center;padding:26px 10px;color:var(--muted)}.notice{background:#fff6e9;border:1px solid #f5e3c2;color:#8a6836;padding:12px;border-radius:14px;font-size:12px;line-height:1.45}
+.smallbtn{border:0;background:none;color:var(--pink);font-weight:800;padding:8px}
+</style>
+</head>
+<body>
+<header><div><div class="brand">maria<span>run</span> ✿</div><div class="tag">Ton rythme, ta course</div></div><div class="pill">ÉDITION MARIA</div></header>
+<main>
+<section id="home" class="page active">
+ <div class="hero"><small>Prête à bouger ?</small><h1>Chaque foulée<br>te fait avancer.</h1><p>Ton espace running, pensé rien que pour toi. ♡</p></div>
+ <div class="section-title">Aujourd'hui, on s'entraîne ?</div>
+ <div class="card"><div class="row"><div><b>Ta prochaine séance</b><div class="muted" id="nextName">Crée ton premier programme</div></div><span class="pill">À TON RYTHME</span></div><button class="primary" style="margin-top:16px" onclick="showPage('programs')">Voir mes programmes</button></div>
+ <div class="section-title">Ton bilan</div><div class="statgrid"><div class="stat"><strong id="totalRuns">0</strong><span>Séances</span></div><div class="stat"><strong id="totalKm">0,0</strong><span>Km parcourus</span></div><div class="stat"><strong id="totalMin">0</strong><span>Minutes</span></div></div>
+ <div class="section-title">Petit rappel</div><div class="notice">Pense à autoriser la localisation pendant la course pour enregistrer ta distance et ton allure. Garde cette page ouverte pendant les premières séances.</div>
+</section>
+<section id="programs" class="page">
+ <div class="section-title">Mes programmes</div>
+ <div id="programList"></div>
+ <div class="card">
+  <h3 style="margin:0 0 14px">Créer un fractionné</h3>
+  <div class="field"><label>Nom de la séance</label><input id="pname" value="Fractionné rapide" maxlength="40"></div>
+  <div class="grid">
+   <div class="field"><label>Échauffement (min)</label><input id="warm" type="number" min="0" max="60" value="10"></div>
+   <div class="field"><label>Effort intense (sec)</label><input id="work" type="number" min="1" max="3600" value="60"></div>
+   <div class="field"><label>Récupération (sec)</label><input id="rest" type="number" min="1" max="3600" value="120"></div>
+   <div class="field"><label>Nombre de tours</label><input id="rounds" type="number" min="1" max="50" value="6"></div>
+   <div class="field"><label>Retour au calme (min)</label><input id="cool" type="number" min="0" max="60" value="5"></div>
+  </div>
+  <button class="primary" onclick="saveProgram()">Enregistrer le programme</button>
+ </div>
+</section>
+<section id="run" class="page">
+ <div class="section-title">Ma séance</div>
+ <div id="runSetup" class="card"><p class="muted">Choisis un programme dans « Mes programmes », puis appuie sur Démarrer.</p><button class="primary" onclick="showPage('programs')">Choisir un programme</button></div>
+ <div id="timerView">
+  <div class="phase" id="phase">Échauffement</div>
+  <div class="timer-ring"><div class="clock" id="clock">10:00</div><div class="round" id="roundLabel">Prépare-toi</div></div>
+  <div class="statgrid"><div class="stat"><strong id="runKm">0,00</strong><span>Km</span></div><div class="stat"><strong id="runPace">--:--</strong><span>Allure / km</span></div><div class="stat"><strong id="runSpeed">0,0</strong><span>Km/h</span></div></div>
+  <div class="timer-actions"><button class="secondary" id="pauseBtn" onclick="togglePause()">Pause</button><button class="danger" onclick="finishRun(true)">Terminer</button></div>
+  <p class="muted" id="gpsStatus">GPS en attente…</p>
+ </div>
+</section>
+<section id="stats" class="page">
+ <div class="section-title">Mon historique</div><div class="card"><div class="statgrid"><div class="stat"><strong id="hRuns">0</strong><span>Séances</span></div><div class="stat"><strong id="hKm">0,0</strong><span>Km</span></div><div class="stat"><strong id="hBest">--</strong><span>Meilleure allure</span></div></div></div>
+ <div class="card" id="historyList"><div class="empty">Tes séances apparaîtront ici. À toi de jouer ! ♡</div></div>
+</section>
+<section id="profile" class="page">
+ <div class="section-title">Mon espace</div><div class="hero"><small>Bienvenue</small><h1>Maria ♡</h1><p>Fière de chaque progrès, petit ou grand.</p></div>
+ <div class="card"><b>À propos de Maria Run</b><p class="muted">Une application de fractionné imaginée spécialement pour toi.</p><p class="muted">Version de départ · 1.0</p></div>
+ <div class="notice">Les données sont enregistrées localement sur cet appareil. Pense à conserver tes données si tu changes de téléphone.</div>
+</section>
+</main>
+<nav class="tabs">
+ <button class="active" data-page="home" onclick="showPage('home')"><b>⌂</b>Accueil</button>
+ <button data-page="programs" onclick="showPage('programs')"><b>▤</b>Programmes</button>
+ <button data-page="run" onclick="showPage('run')"><b>▶</b>Course</button>
+ <button data-page="stats" onclick="showPage('stats')"><b>▥</b>Historique</button>
+ <button data-page="profile" onclick="showPage('profile')"><b>♡</b>Profil</button>
+</nav>
+<script>
+const $=id=>document.getElementById(id);
+let programs=JSON.parse(localStorage.getItem('mr_programs')||'[]');
+let history=JSON.parse(localStorage.getItem('mr_history')||'[]');
+let selected=null, sequence=[],step=0,remaining=0,tick=null,paused=false,runStart=0,elapsed=0,watch=null,coords=[],distance=0,audioCtx=null;
+const save=()=>{localStorage.setItem('mr_programs',JSON.stringify(programs));localStorage.setItem('mr_history',JSON.stringify(history));};
+const fmt=s=>`${Math.floor(s/60).toString().padStart(2,'0')}:${Math.floor(s%60).toString().padStart(2,'0')}`;
+function showPage(id){document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));$(id).classList.add('active');document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('active',b.dataset.page===id));if(id==='stats')renderHistory();if(id==='programs')renderPrograms();}
+function saveProgram(){let p={id:Date.now(),name:$('pname').value.trim()||'Ma séance',warm:Math.max(0,+$('warm').value||0)*60,work:Math.max(1,+$('work').value||1),rest:Math.max(1,+$('rest').value||1),rounds:Math.max(1,Math.min(50,+$('rounds').value||1)),cool:Math.max(0,+$('cool').value||0)*60};programs.push(p);save();renderPrograms();$('nextName').textContent=p.name;alert('Programme enregistré ♡');}
+function renderPrograms(){let el=$('programList');if(!programs.length){el.innerHTML='<div class="card empty">Pas encore de programme enregistré.<br>Crée ton premier fractionné juste en dessous !</div>';return;}el.innerHTML=programs.map(p=>`<div class="card program"><div><h3>${esc(p.name)}</h3><div class="muted">${p.rounds} tours · ${p.work}s effort / ${p.rest}s récup</div></div><div><button class="secondary" onclick="chooseProgram(${p.id})">Choisir</button><button class="smallbtn" onclick="deleteProgram(${p.id})">✕</button></div></div>`).join('');}
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function deleteProgram(id){programs=programs.filter(p=>p.id!==id);save();renderPrograms();}
+function chooseProgram(id){selected=programs.find(p=>p.id===id);$('runSetup').innerHTML=`<b>${esc(selected.name)}</b><p class="muted">${selected.rounds} répétitions · ${selected.work}s intense / ${selected.rest}s récupération</p><button class="primary" onclick="startRun()">Démarrer ma séance</button>`;showPage('run');}
+function makeSequence(p){let a=[];if(p.warm)a.push({name:'Échauffement',kind:'warm',sec:p.warm});for(let i=1;i<=p.rounds;i++){a.push({name:'Effort intense',kind:'work',sec:p.work,round:i});a.push({name:'Récupération',kind:'rest',sec:p.rest,round:i});}if(p.cool)a.push({name:'Retour au calme',kind:'cool',sec:p.cool});return a;}
+function beep(freq=750){try{audioCtx=audioCtx||new (window.AudioContext||window.webkitAudioContext)();if(audioCtx.state==='suspended')audioCtx.resume();let o=audioCtx.createOscillator(),g=audioCtx.createGain();o.frequency.value=freq;o.connect(g);g.connect(audioCtx.destination);g.gain.setValueAtTime(.0001,audioCtx.currentTime);g.gain.exponentialRampToValueAtTime(.16,audioCtx.currentTime+.02);g.gain.exponentialRampToValueAtTime(.0001,audioCtx.currentTime+.35);o.start();o.stop(audioCtx.currentTime+.36);}catch(e){}}
+function speak(t){if('speechSynthesis'in window){speechSynthesis.cancel();let u=new SpeechSynthesisUtterance(t);u.lang='fr-FR';u.rate=1.05;speechSynthesis.speak(u);}}
+function startRun(){if(!selected)return;sequence=makeSequence(selected);step=0;distance=0;coords=[];elapsed=0;paused=false;$('runSetup').style.display='none';$('timerView').classList.add('show');if(navigator.geolocation){watch=navigator.geolocation.watchPosition(pos=>{let c={lat:pos.coords.latitude,lon:pos.coords.longitude,t:Date.now(),acc:pos.coords.accuracy};if(c.acc<35){if(coords.length){let d=meters(coords[coords.length-1],c);if(d>1&&d<80)distance+=d;}coords.push(c);updateGps();}},()=>{$('gpsStatus').textContent='GPS indisponible — chronomètre actif';},{enableHighAccuracy:true,maximumAge:1000,timeout:10000});}advance();tick=setInterval(()=>{if(paused)return;remaining--;elapsed++;$('clock').textContent=fmt(Math.max(0,remaining));if(remaining<=0)advance();},1000);$('pauseBtn').textContent='Pause';}
+function advance(){if(step>=sequence.length){finishRun(false);return;}let s=sequence[step];remaining=s.sec;$('phase').textContent=s.name;$('roundLabel').textContent=s.round?`Tour ${s.round} / ${selected.rounds}`:'À ton rythme';$('clock').textContent=fmt(remaining);beep(s.kind==='work'?950:550);speak(s.name==='Effort intense'?'Accélération !':s.name==='Récupération'?'Récupération':s.name+' terminé');step++;}
+function togglePause(){paused=!paused;$('pauseBtn').textContent=paused?'Reprendre':'Pause';if(paused){beep(400);speak('Séance en pause');}else{beep();speak('On reprend !');}}
+function meters(a,b){let R=6371000,rad=x=>x*Math.PI/180,d1=rad(b.lat-a.lat),d2=rad(b.lon-a.lon),q=Math.sin(d1/2)**2+Math.cos(rad(a.lat))*Math.cos(rad(b.lat))*Math.sin(d2/2)**2;return 2*R*Math.asin(Math.sqrt(q));}
+function updateGps(){let km=distance/1000,mins=Math.max(elapsed,1)/60,pace=km>0?mins/km:0,speed=km/(Math.max(elapsed,1)/3600);$('runKm').textContent=km.toFixed(2).replace('.',',');$('runSpeed').textContent=speed.toFixed(1).replace('.',',');$('runPace').textContent=pace>0?fmt(pace*60):'--:--';$('gpsStatus').textContent='GPS actif · précision filtrée';}
+function finishRun(manual){if(tick){clearInterval(tick);tick=null;}if(watch!==null&&navigator.geolocation){navigator.geolocation.clearWatch(watch);watch=null;}if(!selected)return;let km=distance/1000;history.unshift({date:new Date().toISOString(),name:selected.name,seconds:elapsed,km,pace:km>0?(elapsed/60)/km:null,manual});save();$('timerView').classList.remove('show');$('runSetup').style.display='block';$('runSetup').innerHTML=`<div style="text-align:center"><div style="font-size:40px">🎀</div><h3>${manual?'Séance terminée':'Bravo Maria !'}</h3><p class="muted">${km.toFixed(2).replace('.',',')} km · ${fmt(elapsed)}</p><button class="primary" onclick="showPage('stats')">Voir mon historique</button></div>`;speak('Bravo Maria, séance terminée !');renderSummary();}
+function renderSummary(){let km=history.reduce((a,b)=>a+b.km,0),min=history.reduce((a,b)=>a+b.seconds,0)/60;$('totalRuns').textContent=history.length;$('totalKm').textContent=km.toFixed(1).replace('.',',');$('totalMin').textContent=Math.round(min);$('hRuns').textContent=history.length;$('hKm').textContent=km.toFixed(1).replace('.',',');let p=history.filter(x=>x.pace).map(x=>x.pace);$('hBest').textContent=p.length?fmt(Math.min(...p)*60):'--';}
+function renderHistory(){renderSummary();let el=$('historyList');if(!history.length){el.innerHTML='<div class="empty">Tes séances apparaîtront ici. À toi de jouer ! ♡</div>';return;}el.innerHTML=history.map(h=>`<div class="history-item"><div class="row"><b>${esc(h.name)}</b><span class="pill">${new Date(h.date).toLocaleDateString('fr-FR')}</span></div><div class="muted" style="margin-top:6px">${h.km.toFixed(2).replace('.',',')} km · ${fmt(h.seconds)} · allure ${h.pace?fmt(h.pace*60)+'/km':'non disponible'}</div></div>`).join('');}
+renderPrograms();renderSummary();if(programs.length)$('nextName').textContent=programs[0].name;
+if('serviceWorker'in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('./sw.js').catch(()=>{});
+</script>
+</body></html>
