@@ -104,7 +104,7 @@ export default function App() {
       await setAudioModeAsync({
         playsInSilentMode: true,
         shouldPlayInBackground: true,
-        interruptionMode: "doNotMix",
+        interruptionMode: "duckOthers",
       });
     })().catch(() => setStatus("Impossible de charger les données"));
   }, []);
@@ -294,7 +294,7 @@ export default function App() {
     await setAudioModeAsync({
       playsInSilentMode: true,
       shouldPlayInBackground: true,
-      interruptionMode: "doNotMix",
+      interruptionMode: "duckOthers",
     }).catch(() => {});
     await scheduleCues(sequence, deadlineRef.current ?? Date.now()).catch(() => {
       setStatus("Séance lancée ; alertes programmées indisponibles.");
