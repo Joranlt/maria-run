@@ -76,6 +76,7 @@ export default function App() {
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
 
   const deadlineRef = useRef<number | null>(null);
+  const remainingRef = useRef(0);
   const phaseIndexRef = useRef(0);
   const phasesRef = useRef<Phase[]>([]);
   const notificationsRef = useRef<string[]>([]);
@@ -83,7 +84,6 @@ export default function App() {
   const workoutStartedAtRef = useRef<number | null>(null);
   const pausedDurationRef = useRef(0);
   const pauseStartedAtRef = useRef<number | null>(null);
-  const phaseTransitionLockRef = useRef(false);
   const finishedRef = useRef(false);
   const beep = useAudioPlayer(require("./assets/beep.wav"));
 
@@ -228,9 +228,12 @@ export default function App() {
     const sequence = makePhases(selected);
     if (!sequence.length) return;
 
+    // Ask for location permission before the workout clock starts. Declining GPS
+    // must not prevent interval training from working.
+    await startGps().catch(() => setGpsStatus("GPS indisponible"));
+
     phasesRef.current = sequence;
     phaseIndexRef.current = 0;
-    phaseTransitionLockRef.current = false;
     finishedRef.current = false;
     workoutStartedAtRef.current = Date.now();
     pausedDurationRef.current = 0;
@@ -278,7 +281,6 @@ export default function App() {
     await scheduleCues(sequence, deadlineRef.current ?? Date.now()).catch(() => {
       setStatus("Séance lancée ; alertes programmées indisponibles.");
     });
-    await startGps().catch(() => setGpsStatus("GPS indisponible"));
   }
 
   function beginPhase(index: number, sequence = phasesRef.current) {
@@ -286,9 +288,9 @@ export default function App() {
     const phase = sequence[index];
     phaseIndexRef.current = index;
     setPhaseIndex(index);
+    remainingRef.current = phase.seconds;
     setRemaining(phase.seconds);
     deadlineRef.current = Date.now() + phase.seconds * 1000;
-    phaseTransitionLockRef.current = false;
     setStatus(phase.title + (phase.round ? ` · Tour ${phase.round}` : ""));
 
     if (liveActivityIdRef.current) void updateActivityForPhase(phase, index).catch(() => {});
@@ -337,6 +339,7 @@ export default function App() {
     }
     const endAt = (workoutStartedAtRef.current ?? now) + (completedDuration + phasesRef.current[targetIndex].seconds) * 1000 + pausedDurationRef.current;
     deadlineRef.current = endAt;
+    remainingRef.current = newRemaining;
     setRemaining(newRemaining);
 
     if (sessionElapsed >= phasesRef.current.reduce((sum, p) => sum + p.seconds, 0)) {
@@ -369,6 +372,12 @@ export default function App() {
     if (!running) return;
     if (!paused) {
       syncTimerToNow();
+      if (finishedRef.current) return;
+      const pauseRemaining = deadlineRef.current
+        ? Math.max(0, Math.ceil((deadlineRef.current - Date.now()) / 1000))
+        : remainingRef.current;
+      remainingRef.current = pauseRemaining;
+      setRemaining(pauseRemaining);
       setPaused(true);
       pauseStartedAtRef.current = Date.now();
       await Notifications.cancelAllScheduledNotificationsAsync();
@@ -383,11 +392,12 @@ export default function App() {
       if (pauseStarted) pausedDurationRef.current += Date.now() - pauseStarted;
       pauseStartedAtRef.current = null;
       const phase = phasesRef.current[phaseIndexRef.current];
-      deadlineRef.current = Date.now() + remaining * 1000;
+      const resumeRemaining = remainingRef.current;
+      deadlineRef.current = Date.now() + resumeRemaining * 1000;
       if (phase) {
-        const future = [{ ...phase, seconds: remaining }, ...phasesRef.current.slice(phaseIndexRef.current + 1)];
+        const future = [{ ...phase, seconds: resumeRemaining }, ...phasesRef.current.slice(phaseIndexRef.current + 1)];
         await scheduleCues(future, deadlineRef.current);
-        if (liveActivityIdRef.current) await updateActivityForPhase({ ...phase, seconds: remaining }, phaseIndexRef.current).catch(() => {});
+        if (liveActivityIdRef.current) await updateActivityForPhase({ ...phase, seconds: resumeRemaining }, phaseIndexRef.current).catch(() => {});
       }
       setStatus("On reprend !");
       setPaused(false);
