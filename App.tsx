@@ -156,12 +156,13 @@ export default function App() {
     const player = phase.kind === "work" ? goVoice :
       phase.kind === "rest" || phase.kind === "cool" ? recoveryVoice : null;
     if (!player) return;
-    try {
-      player.seekTo(0);
-      player.play();
-    } catch {
-      // The scheduled native notification remains the fallback when the app is backgrounded.
-    }
+    // seekTo est asynchrone : sans l'attendre, play() repart de la fin du son déjà joué
+    // et s'arrête aussitôt (une fois sur deux, aucune voix).
+    player.seekTo(0)
+      .then(() => player.play())
+      .catch(() => {
+        // The scheduled native notification remains the fallback when the app is backgrounded.
+      });
   }
 
   async function updateActivityForPhase(phase: Phase, index: number) {
@@ -182,7 +183,7 @@ export default function App() {
         leading: phase.round ? `${phase.round}/${selected?.rounds ?? ""}` : "MARIA",
         trailing: phase.kind === "work" ? "GO" : phase.kind === "rest" ? "REPOS" : "RUN",
       },
-      alert: { title: phaseLabel(phase), body: phase.round ? `Tour ${phase.round}` : phase.title },
+      // Pas d'« alert » ici : iOS jouerait le son par défaut de la Live Activity à la place de la voix.
     });
   }
 
