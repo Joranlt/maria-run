@@ -101,6 +101,7 @@
         "android.permission.FOREGROUND_SERVICE_LOCATION",
         "android.permission.POST_NOTIFICATIONS"
       ]
-    }
+    },
+    "icon": "./icon.svg"
   }
 }

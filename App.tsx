@@ -5,13 +5,15 @@ import * as Notifications from "expo-notifications";
 import { setAudioModeAsync, useAudioPlayer } from "expo-audio";
 import * as Location from "expo-location";
 import * as TaskManager from "expo-task-manager";
-import { isSupported, areActivitiesEnabled, startLiveActivity, updateLiveActivity, endLiveActivity } from "react-native-live-activity-kit";
+import { isSupported, areActivitiesEnabled, startLiveActivity, updateLiveActivity, endLiveActivity, getLiveActivityState } from "react-native-live-activity-kit";
 
 const LOCATION_TASK = "maria-run-background-location";
 const STORAGE_KEY = "maria-run-programs-v1";
 const HISTORY_KEY = "maria-run-history-v1";
 const GPS_SESSION_KEY = "maria-run-gps-session-v1";
-const GPS_MIN_ACCURACY_METERS = 35;
+const LIVE_ACTIVITY_ID_KEY = "maria-run-live-activity-id-v1";
+const GPS_MIN_ACCURACY_METERS = 65;
+let gpsWriteQueue: Promise<void> = Promise.resolve();
 
 type Program = { id: string; name: string; warm: number; work: number; rest: number; rounds: number; cool: number };
 type Phase = { title: string; seconds: number; round?: number; kind: "warm" | "work" | "rest" | "cool" };
@@ -23,37 +25,38 @@ Notifications.setNotificationHandler({
   handleNotification: async () => ({
     shouldShowBanner: true,
     shouldShowList: true,
-    shouldPlaySound: true,
+    // Foreground phase voice is played by expo-audio; avoid a second sound from the banner.
+    shouldPlaySound: false,
     shouldSetBadge: false,
   }),
 });
 
-// The task is registered at module scope so iOS can restore it while backgrounded.
-TaskManager.defineTask(LOCATION_TASK, async ({ data, error }) => {
-  if (error || !data) return;
-  const locations = (data as { locations?: Location.LocationObject[] }).locations ?? [];
-  if (!locations.length) return;
-  try {
+async function appendGpsLocations(locations: Location.LocationObject[]) {
+  gpsWriteQueue = gpsWriteQueue.then(async () => {
     const saved = await AsyncStorage.getItem(GPS_SESSION_KEY);
     const points: GpsPoint[] = saved ? JSON.parse(saved) : [];
     for (const location of locations) {
       const { latitude, longitude, accuracy } = location.coords;
       if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) continue;
       if (accuracy != null && accuracy > GPS_MIN_ACCURACY_METERS) continue;
+      const next: GpsPoint = { latitude, longitude, timestamp: location.timestamp, accuracy };
       const previous = points[points.length - 1];
-      const next = { latitude, longitude, timestamp: location.timestamp, accuracy };
-      // Discard implausible GPS jumps (> 12 m/s) and near-duplicate fixes (< 2 m).
       if (previous) {
+        const elapsedSeconds = (next.timestamp - previous.timestamp) / 1000;
+        if (elapsedSeconds <= 0) continue;
         const meters = distanceBetween(previous, next);
-        const elapsedSeconds = Math.max(0.1, (next.timestamp - previous.timestamp) / 1000);
-        if (meters < 2 || meters / elapsedSeconds > 12) continue;
+        if (meters / elapsedSeconds > 15 || meters < 1.2) continue;
       }
       points.push(next);
     }
     await AsyncStorage.setItem(GPS_SESSION_KEY, JSON.stringify(points));
-  } catch {
-    // Background location is best-effort; never crash the task on storage errors.
-  }
+  }).catch(() => {});
+  await gpsWriteQueue;
+}
+TaskManager.defineTask(LOCATION_TASK, async ({ data, error }) => {
+  if (error || !data) return;
+  const locations = (data as { locations?: Location.LocationObject[] }).locations ?? [];
+  if (locations.length) await appendGpsLocations(locations);
 });
 
 export default function App() {
@@ -75,6 +78,8 @@ export default function App() {
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [distanceMeters, setDistanceMeters] = useState(0);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [liveSpeedKmh, setLiveSpeedKmh] = useState<number | null>(null);
+  const [gpsSampleCount, setGpsSampleCount] = useState(0);
   const [activeTab, setActiveTab] = useState<"home" | "programs" | "run" | "stats" | "profile">("home");
 
   const deadlineRef = useRef<number | null>(null);
@@ -83,6 +88,8 @@ export default function App() {
   const phasesRef = useRef<Phase[]>([]);
   const notificationsRef = useRef<string[]>([]);
   const liveActivityIdRef = useRef<string | null>(null);
+  const liveActivityRestoreInFlightRef = useRef(false);
+  const gpsSubscriptionRef = useRef<Location.LocationSubscription | null>(null);
   const workoutStartedAtRef = useRef<number | null>(null);
   const pausedDurationRef = useRef(0);
   const pauseStartedAtRef = useRef<number | null>(null);
@@ -219,6 +226,7 @@ export default function App() {
   }
 
   async function readGpsDistance() {
+    await gpsWriteQueue;
     const saved = await AsyncStorage.getItem(GPS_SESSION_KEY);
     const points: GpsPoint[] = saved ? JSON.parse(saved) : [];
     let distance = 0;
@@ -226,26 +234,54 @@ export default function App() {
     return { points, distance };
   }
 
-  async function startGps() {
+  async function stopGps() {
+    gpsSubscriptionRef.current?.remove();
+    gpsSubscriptionRef.current = null;
+    const started = await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK).catch(() => false);
+    if (started) await Location.stopLocationUpdatesAsync(LOCATION_TASK).catch(() => {});
+  }
+
+  async function startGps(resetSession = true) {
     const fg = await Location.requestForegroundPermissionsAsync();
-    if (fg.status !== "granted") { setGpsStatus("Autorisation GPS refusée"); return; }
-    const bg = await Location.requestBackgroundPermissionsAsync();
-    if (bg.status !== "granted") { setGpsStatus("GPS en arrière-plan non autorisé"); return; }
-
-    const existing = await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK);
-    if (existing) await Location.stopLocationUpdatesAsync(LOCATION_TASK);
-
-    await AsyncStorage.setItem(GPS_SESSION_KEY, "[]");
-    await Location.startLocationUpdatesAsync(LOCATION_TASK, {
+    if (fg.status !== "granted") { setGpsStatus("Autorisation GPS refusée · distance indisponible"); return; }
+    if (resetSession) {
+      await stopGps();
+      await AsyncStorage.setItem(GPS_SESSION_KEY, "[]");
+      setGpsSampleCount(0);
+    }
+    gpsSubscriptionRef.current?.remove();
+    gpsSubscriptionRef.current = await Location.watchPositionAsync({
       accuracy: Location.Accuracy.BestForNavigation,
       timeInterval: 1000,
       distanceInterval: 2,
-      pausesUpdatesAutomatically: false,
-      showsBackgroundLocationIndicator: true,
-      activityType: Location.ActivityType.Fitness,
-      foregroundService: { notificationTitle: "Maria Run", notificationBody: "Suivi GPS de ta séance en cours" },
+      mayShowUserSettingsDialog: true,
+    }, location => {
+      void appendGpsLocations([location]).then(async () => {
+        const { points, distance } = await readGpsDistance();
+        setDistanceMeters(distance);
+        setGpsSampleCount(points.length);
+        const last = points[points.length - 1];
+        const previous = points.length > 1 ? points[points.length - 2] : undefined;
+        if (last && previous) {
+          const seconds = (last.timestamp - previous.timestamp) / 1000;
+          const speed = seconds > 0 ? distanceBetween(previous, last) / seconds * 3.6 : 0;
+          setLiveSpeedKmh(speed >= 2 && speed <= 30 ? speed : null);
+        }
+      }).catch(() => {});
     });
-    setGpsStatus("GPS actif · suivi de la distance");
+    const bg = await Location.requestBackgroundPermissionsAsync().catch(() => ({ status: "denied" as const }));
+    if (bg.status === "granted") {
+      const existing = await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK).catch(() => false);
+      if (!existing) await Location.startLocationUpdatesAsync(LOCATION_TASK, {
+        accuracy: Location.Accuracy.BestForNavigation, timeInterval: 1000, distanceInterval: 2,
+        pausesUpdatesAutomatically: false, showsBackgroundLocationIndicator: true,
+        activityType: Location.ActivityType.Fitness,
+        foregroundService: { notificationTitle: "Maria Run", notificationBody: "Suivi GPS de ta séance en cours" },
+      });
+      setGpsStatus("GPS actif · suivi avant et écran verrouillé");
+    } else {
+      setGpsStatus("GPS actif · garde l'app ouverte pour le suivi");
+    }
   }
 
   async function startWorkout() {
@@ -269,6 +305,7 @@ export default function App() {
     pauseStartedAtRef.current = null;
     setDistanceMeters(0);
     setElapsedSeconds(0);
+    setLiveSpeedKmh(null);
     setPaused(false);
     setRunning(true);
     liveActivityIdRef.current = null;
@@ -295,6 +332,7 @@ export default function App() {
           },
         });
         liveActivityIdRef.current = activity.id;
+        await AsyncStorage.setItem(LIVE_ACTIVITY_ID_KEY, activity.id);
       } catch {
         setStatus("Séance lancée · activité en direct indisponible.");
       }
@@ -384,9 +422,61 @@ export default function App() {
     return () => clearInterval(id);
   }, [running, paused]);
 
+  async function restoreLiveActivity() {
+    if (Platform.OS !== "ios" || !isSupported || !areActivitiesEnabled() || !running || paused || finishedRef.current) return;
+    if (liveActivityRestoreInFlightRef.current) return;
+    liveActivityRestoreInFlightRef.current = true;
+    try {
+      syncTimerToNow();
+      const phase = phasesRef.current[phaseIndexRef.current];
+      if (!phase || finishedRef.current) return;
+
+      let savedId = liveActivityIdRef.current;
+      if (!savedId) savedId = await AsyncStorage.getItem(LIVE_ACTIVITY_ID_KEY);
+      if (savedId) {
+        const activityState = await getLiveActivityState(savedId).catch(() => "unknown" as const);
+        if (activityState === "active" || activityState === "stale" || activityState === "pending") {
+          liveActivityIdRef.current = savedId;
+          await updateActivityForPhase({ ...phase, seconds: remainingRef.current }, phaseIndexRef.current).catch(() => {});
+          return;
+        }
+      }
+
+      // iOS reports a user-swiped Live Activity as dismissed. Create a fresh card
+      // for the current phase without restarting the workout timer.
+      const activity = await startLiveActivity({
+        attributes: { name: selected?.name ?? "Maria Run" },
+        state: {
+          title: phaseLabel(phase),
+          subtitle: phase.round ? `Tour ${phase.round} / ${selected?.rounds ?? "—"}` : "Maria Run",
+          body: phase.kind === "work" ? "Effort intense" : phase.kind === "rest" ? "Récupération" : phase.title,
+          status: phaseStatus(phase),
+          date: Date.now() + remainingRef.current * 1000,
+          progress: phasesRef.current.length > 0
+            ? phasesRef.current.slice(0, phaseIndexRef.current).reduce((sum, item) => sum + item.seconds, 0) /
+              phasesRef.current.reduce((sum, item) => sum + item.seconds, 0)
+            : 0,
+          imageName: "figure.run",
+          tintColorHex: phaseColor(phase),
+          leading: phase.round ? `${phase.round}/${selected?.rounds ?? ""}` : "MARIA",
+          trailing: phase.kind === "work" ? "GO" : phase.kind === "rest" ? "REPOS" : "RUN",
+        },
+      });
+      liveActivityIdRef.current = activity.id;
+      await AsyncStorage.setItem(LIVE_ACTIVITY_ID_KEY, activity.id);
+    } catch {
+      setStatus("Séance en cours · impossible de restaurer l’activité en direct.");
+    } finally {
+      liveActivityRestoreInFlightRef.current = false;
+    }
+  }
+
   useEffect(() => {
     const sub = AppState.addEventListener("change", state => {
-      if (state === "active") syncTimerToNow();
+      if (state === "active") {
+        syncTimerToNow();
+        void restoreLiveActivity();
+      }
     });
     return () => sub.remove();
   }, [running, paused]);
@@ -412,6 +502,10 @@ export default function App() {
       setPaused(true);
       pauseStartedAtRef.current = Date.now();
       await Notifications.cancelAllScheduledNotificationsAsync();
+      await Notifications.dismissAllNotificationsAsync().catch(() => {});
+      goVoice.pause();
+      recoveryVoice.pause();
+      await stopGps();
       setStatus("Séance en pause");
       if (liveActivityIdRef.current) {
         await updateLiveActivity(liveActivityIdRef.current, {
@@ -426,6 +520,7 @@ export default function App() {
         pauseWindowsRef.current.push({ startAt: pauseStarted, endAt: resumedAt });
       }
       pauseStartedAtRef.current = null;
+      await startGps(false).catch(() => setGpsStatus("GPS à relancer dans les réglages"));
       const phase = phasesRef.current[phaseIndexRef.current];
       const resumeRemaining = remainingRef.current;
       deadlineRef.current = Date.now() + resumeRemaining * 1000;
@@ -437,6 +532,21 @@ export default function App() {
       setStatus("On reprend !");
       setPaused(false);
     }
+  }
+
+  async function previousPhase() {
+    if (!running || paused || phaseIndexRef.current <= 0) return;
+    syncTimerToNow();
+    if (finishedRef.current) return;
+    const now = Date.now();
+    const currentPhase = phasesRef.current[phaseIndexRef.current];
+    if (currentPhase && phaseStartedAtRef.current != null) phaseSegmentsRef.current.push({ index: phaseIndexRef.current, startAt: phaseStartedAtRef.current, endAt: now });
+    const currentElapsed = Math.max(0, currentPhase.seconds - remainingRef.current);
+    timelineOffsetRef.current -= (currentElapsed + phasesRef.current[phaseIndexRef.current - 1].seconds) * 1000;
+    await Notifications.cancelAllScheduledNotificationsAsync();
+    const previousIndex = phaseIndexRef.current - 1;
+    beginPhase(previousIndex);
+    await scheduleCues(phasesRef.current.slice(previousIndex), deadlineRef.current ?? Date.now()).catch(() => {});
   }
 
   async function skipPhase() {
@@ -476,6 +586,9 @@ export default function App() {
     setPaused(false);
     deadlineRef.current = null;
     await Notifications.cancelAllScheduledNotificationsAsync();
+    await Notifications.dismissAllNotificationsAsync().catch(() => {});
+    goVoice.pause();
+    recoveryVoice.pause();
     if (liveActivityIdRef.current) {
       await endLiveActivity(liveActivityIdRef.current, {
         state: { title: "BRAVO MARIA !", subtitle: "Séance terminée ♡", status: "TERMINÉ", progress: 1, tintColorHex: "#E77DA8" },
@@ -483,6 +596,7 @@ export default function App() {
       }).catch(() => {});
       liveActivityIdRef.current = null;
     }
+    await AsyncStorage.removeItem(LIVE_ACTIVITY_ID_KEY).catch(() => {});
 
     const started = await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK).catch(() => false);
     if (started) await Location.stopLocationUpdatesAsync(LOCATION_TASK).catch(() => {});
@@ -595,19 +709,20 @@ export default function App() {
               <Text style={styles.muted}>{current?.round ? `Tour ${current.round} / ${selected?.rounds ?? "—"}` : status}</Text>
               {!running ? <Action title={selected ? "Démarrer ma séance" : "Choisis un programme"} disabled={!selected} onPress={startWorkout} /> :
                 <>
-                  <View style={styles.row}><Action title={paused ? "Reprendre" : "Pause"} onPress={pauseWorkout} /><Action title="Passer" secondary disabled={paused} onPress={skipPhase} /></View>
+                  <View style={styles.row}><Action title="Précédent" secondary disabled={paused || phaseIndex <= 0} onPress={previousPhase} /><Action title={paused ? "Reprendre" : "Pause"} onPress={pauseWorkout} /><Action title="Passer" secondary disabled={paused} onPress={skipPhase} /></View>
                   <Action title="Terminer la séance" secondary onPress={() => Alert.alert("Terminer la séance ?", "Ta séance et les données déjà collectées seront enregistrées.", [{ text: "Continuer", style: "cancel" }, { text: "Terminer", style: "destructive", onPress: () => void finishWorkout() }])} />
                 </>}
-              <Text style={styles.muted}>{gpsStatus}</Text>
+              <Text style={styles.muted}>{gpsStatus}{running ? ` · ${gpsSampleCount} points GPS` : ""}</Text>
             </View>
             <View style={styles.card}>
               <Text style={styles.programName}>Suivi de la séance</Text>
               <View style={styles.statsRow}>
                 <View style={styles.stat}><Text style={styles.statValue}>{(distanceMeters / 1000).toFixed(2)} km</Text><Text style={styles.muted}>Distance</Text></View>
-                <View style={styles.stat}><Text style={styles.statValue}>{paceText}/km</Text><Text style={styles.muted}>Allure moyenne</Text></View>
-                <View style={styles.stat}><Text style={styles.statValue}>{formatDuration(elapsedSeconds)}</Text><Text style={styles.muted}>Temps réel</Text></View>
+                <View style={styles.stat}><Text style={styles.statValue}>{liveSpeedKmh != null ? formatPace(3600 / liveSpeedKmh) : paceText}/km</Text><Text style={styles.muted}>Allure {liveSpeedKmh != null ? "instantanée" : "moyenne"}</Text></View>
+                <View style={styles.stat}><Text style={styles.statValue}>{liveSpeedKmh != null ? liveSpeedKmh.toFixed(1) : "—"}</Text><Text style={styles.muted}>km/h</Text></View>
+                <View style={styles.stat}><Text style={styles.statValue}>{formatDuration(elapsedSeconds)}</Text><Text style={styles.muted}>Temps actif</Text></View>
               </View>
-              <Text style={styles.note}>Le suivi GPS nécessite l'autorisation de localisation en arrière-plan. Les sons de transition sont programmés par notifications ; leur diffusion dépend aussi des réglages iOS.</Text>
+              <Text style={styles.note}>Le suivi GPS commence avec l'autorisation « Lorsque l'app est active ». Pour continuer écran verrouillé, autorise aussi la localisation « Toujours ». L'allure instantanée se stabilise après plusieurs points GPS.</Text>
             </View>
             {!selected && <View style={styles.card}><Text style={styles.muted}>Choisis d'abord un programme.</Text><Action title="Voir les programmes" onPress={() => setActiveTab("programs")} /></View>}
           </>}
