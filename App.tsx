@@ -90,6 +90,7 @@ export default function App() {
   const timelineOffsetRef = useRef(0);
   const phaseStartedAtRef = useRef<number | null>(null);
   const phaseSegmentsRef = useRef<Array<{ index: number; startAt: number; endAt: number }>>([]);
+  const pauseWindowsRef = useRef<Array<{ startAt: number; endAt: number }>>([]);
   // These same short voice clips are used in-app and as native notification sounds
   // so Maria hears the same coach cues with the phone unlocked or locked.
   const goVoice = useAudioPlayer(require("./assets/go-maria.wav"));
@@ -260,6 +261,7 @@ export default function App() {
     phaseIndexRef.current = 0;
     timelineOffsetRef.current = 0;
     phaseSegmentsRef.current = [];
+    pauseWindowsRef.current = [];
     phaseStartedAtRef.current = Date.now();
     finishedRef.current = false;
     workoutStartedAtRef.current = Date.now();
@@ -352,7 +354,8 @@ export default function App() {
       const previousIndex = phaseIndexRef.current;
       const previousStartedAt = phaseStartedAtRef.current;
       if (previousStartedAt != null && targetIndex > previousIndex) {
-        const previousEndAt = workoutStartedAtRef.current + (completedDuration) * 1000 + pausedDurationRef.current - timelineOffsetRef.current;
+        const previousCompletedDuration = phasesRef.current.slice(0, previousIndex + 1).reduce((sum, phase) => sum + phase.seconds, 0);
+        const previousEndAt = workoutStartedAtRef.current + previousCompletedDuration * 1000 + pausedDurationRef.current - timelineOffsetRef.current;
         phaseSegmentsRef.current.push({ index: previousIndex, startAt: previousStartedAt, endAt: Math.max(previousStartedAt, previousEndAt) });
       }
       phaseStartedAtRef.current = now - phaseElapsed * 1000;
@@ -417,7 +420,11 @@ export default function App() {
       }
     } else {
       const pauseStarted = pauseStartedAtRef.current;
-      if (pauseStarted) pausedDurationRef.current += Date.now() - pauseStarted;
+      if (pauseStarted) {
+        const resumedAt = Date.now();
+        pausedDurationRef.current += resumedAt - pauseStarted;
+        pauseWindowsRef.current.push({ startAt: pauseStarted, endAt: resumedAt });
+      }
       pauseStartedAtRef.current = null;
       const phase = phasesRef.current[phaseIndexRef.current];
       const resumeRemaining = remainingRef.current;
@@ -463,6 +470,7 @@ export default function App() {
     const activeElapsed = startedAt
       ? Math.max(0, Math.floor((now - startedAt - pausedDurationRef.current - (pauseStartedAtRef.current ? now - pauseStartedAtRef.current : 0)) / 1000))
       : 0;
+    const pauseWindows = [...pauseWindowsRef.current, ...(pauseStartedAtRef.current ? [{ startAt: pauseStartedAtRef.current, endAt: now }] : [])];
 
     setRunning(false);
     setPaused(false);
@@ -489,7 +497,7 @@ export default function App() {
     }
     const phaseMetrics = phaseSegmentsRef.current.map(segment => {
       const phase = phasesRef.current[segment.index];
-      const samples = points.filter(point => point.timestamp >= segment.startAt && point.timestamp <= segment.endAt);
+      const samples = points.filter(point => point.timestamp >= segment.startAt && point.timestamp <= segment.endAt && !pauseWindows.some(pause => point.timestamp >= pause.startAt && point.timestamp <= pause.endAt));
       let phaseDistance = 0;
       const speeds: number[] = [];
       for (let i = 1; i < samples.length; i++) {
@@ -499,7 +507,8 @@ export default function App() {
         const speed = meters / seconds;
         if (speed > 0.5 && speed <= 12) { phaseDistance += meters; speeds.push(speed * 3.6); }
       }
-      const durationSeconds = Math.max(0, (segment.endAt - segment.startAt) / 1000);
+      const pausedMs = pauseWindows.reduce((sum, pause) => sum + Math.max(0, Math.min(segment.endAt, pause.endAt) - Math.max(segment.startAt, pause.startAt)), 0);
+      const durationSeconds = Math.max(0, (segment.endAt - segment.startAt - pausedMs) / 1000);
       return { title: phase?.title ?? "Phase", kind: phase?.kind ?? "work", round: phase?.round, durationSeconds: Math.round(durationSeconds), distanceMeters: Math.round(phaseDistance), averageSpeedKmh: samples.length >= 3 && durationSeconds >= 8 ? phaseDistance / durationSeconds * 3.6 : null, maxSpeedKmh: speeds.length >= 3 ? Math.max(...speeds.slice(0, -2).map((_, index) => (speeds[index] + speeds[index + 1] + speeds[index + 2]) / 3)) : null, gpsSamples: samples.length };
     });
     const item: HistoryItem = {
