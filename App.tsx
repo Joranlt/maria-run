@@ -437,7 +437,7 @@ export default function App() {
         const activityState = await getLiveActivityState(savedId).catch(() => "unknown" as const);
         if (activityState === "active" || activityState === "stale" || activityState === "pending") {
           liveActivityIdRef.current = savedId;
-          await updateActivityForPhase(phase, phaseIndexRef.current).catch(() => {});
+          await updateActivityForPhase({ ...phase, seconds: remainingRef.current }, phaseIndexRef.current).catch(() => {});
           return;
         }
       }
