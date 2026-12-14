@@ -314,6 +314,7 @@ export default function App() {
     if (index >= sequence.length) { void finishWorkout(); return; }
     const phase = sequence[index];
     phaseIndexRef.current = index;
+    phaseStartedAtRef.current = Date.now();
     setPhaseIndex(index);
     remainingRef.current = phase.seconds;
     setRemaining(phase.seconds);
@@ -439,6 +440,7 @@ export default function App() {
     const currentPhase = phasesRef.current[phaseIndexRef.current];
     if (currentPhase && phaseStartedAtRef.current != null) {
       phaseSegmentsRef.current.push({ index: phaseIndexRef.current, startAt: phaseStartedAtRef.current, endAt: now });
+      phaseStartedAtRef.current = null;
     }
     const remainingMs = Math.max(0, (deadlineRef.current ?? now) - now);
     timelineOffsetRef.current += remainingMs;
