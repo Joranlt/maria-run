@@ -224,6 +224,7 @@ export default function App() {
   }
 
   async function readGpsDistance() {
+    await gpsWriteQueue;
     const saved = await AsyncStorage.getItem(GPS_SESSION_KEY);
     const points: GpsPoint[] = saved ? JSON.parse(saved) : [];
     let distance = 0;
