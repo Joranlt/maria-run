@@ -16,7 +16,8 @@ const GPS_MIN_ACCURACY_METERS = 35;
 type Program = { id: string; name: string; warm: number; work: number; rest: number; rounds: number; cool: number };
 type Phase = { title: string; seconds: number; round?: number; kind: "warm" | "work" | "rest" | "cool" };
 type GpsPoint = { latitude: number; longitude: number; timestamp: number; accuracy?: number | null };
-type HistoryItem = { date: string; program: string; durationSeconds: number; distanceMeters: number; averagePaceSecondsPerKm: number | null };
+type PhaseMetric = { title: string; kind: Phase["kind"]; round?: number; durationSeconds: number; distanceMeters: number; averageSpeedKmh: number | null; maxSpeedKmh: number | null; gpsSamples: number };
+type HistoryItem = { date: string; program: string; durationSeconds: number; distanceMeters: number; averagePaceSecondsPerKm: number | null; averageSpeedKmh?: number | null; maxSpeedKmh?: number | null; phaseMetrics?: PhaseMetric[] };
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -74,6 +75,7 @@ export default function App() {
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [distanceMeters, setDistanceMeters] = useState(0);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [activeTab, setActiveTab] = useState<"home" | "programs" | "run" | "stats" | "profile">("home");
 
   const deadlineRef = useRef<number | null>(null);
   const remainingRef = useRef(0);
@@ -85,6 +87,9 @@ export default function App() {
   const pausedDurationRef = useRef(0);
   const pauseStartedAtRef = useRef<number | null>(null);
   const finishedRef = useRef(false);
+  const timelineOffsetRef = useRef(0);
+  const phaseStartedAtRef = useRef<number | null>(null);
+  const phaseSegmentsRef = useRef<Array<{ index: number; startAt: number; endAt: number }>>([]);
   // These same short voice clips are used in-app and as native notification sounds
   // so Maria hears the same coach cues with the phone unlocked or locked.
   const goVoice = useAudioPlayer(require("./assets/go-maria.wav"));
@@ -253,6 +258,9 @@ export default function App() {
 
     phasesRef.current = sequence;
     phaseIndexRef.current = 0;
+    timelineOffsetRef.current = 0;
+    phaseSegmentsRef.current = [];
+    phaseStartedAtRef.current = Date.now();
     finishedRef.current = false;
     workoutStartedAtRef.current = Date.now();
     pausedDurationRef.current = 0;
@@ -321,6 +329,7 @@ export default function App() {
     if (!running || paused || !workoutStartedAtRef.current || !phasesRef.current.length) return;
     const now = Date.now();
     const sessionElapsed = Math.max(0, Math.floor((now - workoutStartedAtRef.current - pausedDurationRef.current) / 1000));
+    const timelineElapsed = Math.max(0, Math.floor((now - workoutStartedAtRef.current - pausedDurationRef.current + timelineOffsetRef.current) / 1000));
     setElapsedSeconds(sessionElapsed);
 
     let cumulative = 0;
@@ -328,9 +337,9 @@ export default function App() {
     let phaseElapsed = 0;
     for (let i = 0; i < phasesRef.current.length; i++) {
       const duration = phasesRef.current[i].seconds;
-      if (sessionElapsed < cumulative + duration) {
+      if (timelineElapsed < cumulative + duration) {
         targetIndex = i;
-        phaseElapsed = sessionElapsed - cumulative;
+        phaseElapsed = timelineElapsed - cumulative;
         break;
       }
       cumulative += duration;
@@ -339,6 +348,13 @@ export default function App() {
     const completedDuration = phasesRef.current.slice(0, targetIndex).reduce((sum, p) => sum + p.seconds, 0);
     const newRemaining = Math.max(0, phasesRef.current[targetIndex].seconds - phaseElapsed);
     if (targetIndex !== phaseIndexRef.current) {
+      const previousIndex = phaseIndexRef.current;
+      const previousStartedAt = phaseStartedAtRef.current;
+      if (previousStartedAt != null && targetIndex > previousIndex) {
+        const previousEndAt = workoutStartedAtRef.current + (completedDuration) * 1000 + pausedDurationRef.current - timelineOffsetRef.current;
+        phaseSegmentsRef.current.push({ index: previousIndex, startAt: previousStartedAt, endAt: Math.max(previousStartedAt, previousEndAt) });
+      }
+      phaseStartedAtRef.current = now - phaseElapsed * 1000;
       // The app may have slept through multiple intervals: jump to the phase that
       // actually corresponds to elapsed wall time instead of replaying missed phases.
       phaseIndexRef.current = targetIndex;
@@ -348,7 +364,7 @@ export default function App() {
       if (liveActivityIdRef.current) void updateActivityForPhase(phase, targetIndex).catch(() => {});
       playPhaseVoice(phase);
     }
-    const endAt = (workoutStartedAtRef.current ?? now) + (completedDuration + phasesRef.current[targetIndex].seconds) * 1000 + pausedDurationRef.current;
+    const endAt = (workoutStartedAtRef.current ?? now) + (completedDuration + phasesRef.current[targetIndex].seconds) * 1000 + pausedDurationRef.current - timelineOffsetRef.current;
     deadlineRef.current = endAt;
     remainingRef.current = newRemaining;
     setRemaining(newRemaining);
@@ -415,6 +431,28 @@ export default function App() {
     }
   }
 
+  async function skipPhase() {
+    if (!running || paused) return;
+    syncTimerToNow();
+    if (finishedRef.current) return;
+    const now = Date.now();
+    const currentPhase = phasesRef.current[phaseIndexRef.current];
+    if (currentPhase && phaseStartedAtRef.current != null) {
+      phaseSegmentsRef.current.push({ index: phaseIndexRef.current, startAt: phaseStartedAtRef.current, endAt: now });
+    }
+    const remainingMs = Math.max(0, (deadlineRef.current ?? now) - now);
+    timelineOffsetRef.current += remainingMs;
+    const nextIndex = phaseIndexRef.current + 1;
+    if (nextIndex >= phasesRef.current.length) {
+      await finishWorkout();
+      return;
+    }
+    await Notifications.cancelAllScheduledNotificationsAsync();
+    beginPhase(nextIndex);
+    const future = phasesRef.current.slice(nextIndex);
+    await scheduleCues(future, deadlineRef.current ?? Date.now()).catch(() => setStatus("Étape suivante lancée ; alertes indisponibles."));
+  }
+
   async function finishWorkout() {
     if (finishedRef.current) return;
     finishedRef.current = true;
@@ -438,17 +476,39 @@ export default function App() {
 
     const started = await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK).catch(() => false);
     if (started) await Location.stopLocationUpdatesAsync(LOCATION_TASK).catch(() => {});
-    const { distance } = await readGpsDistance().catch(() => ({ points: [], distance: 0 }));
+    const { points, distance } = await readGpsDistance().catch(() => ({ points: [] as GpsPoint[], distance: 0 }));
     setDistanceMeters(distance);
     setElapsedSeconds(activeElapsed);
     setGpsStatus("Séance terminée");
     const pace = distance >= 50 && activeElapsed > 0 ? activeElapsed / (distance / 1000) : null;
+    if (phaseStartedAtRef.current != null) {
+      phaseSegmentsRef.current.push({ index: phaseIndexRef.current, startAt: phaseStartedAtRef.current, endAt: now });
+      phaseStartedAtRef.current = null;
+    }
+    const phaseMetrics = phaseSegmentsRef.current.map(segment => {
+      const phase = phasesRef.current[segment.index];
+      const samples = points.filter(point => point.timestamp >= segment.startAt && point.timestamp <= segment.endAt);
+      let phaseDistance = 0;
+      const speeds: number[] = [];
+      for (let i = 1; i < samples.length; i++) {
+        const seconds = (samples[i].timestamp - samples[i - 1].timestamp) / 1000;
+        const meters = distanceBetween(samples[i - 1], samples[i]);
+        if (seconds <= 0 || seconds > 5 || meters < 1) continue;
+        const speed = meters / seconds;
+        if (speed > 0.5 && speed <= 12) { phaseDistance += meters; speeds.push(speed * 3.6); }
+      }
+      const durationSeconds = Math.max(0, (segment.endAt - segment.startAt) / 1000);
+      return { title: phase?.title ?? "Phase", kind: phase?.kind ?? "work", round: phase?.round, durationSeconds: Math.round(durationSeconds), distanceMeters: Math.round(phaseDistance), averageSpeedKmh: samples.length >= 3 && durationSeconds >= 8 ? phaseDistance / durationSeconds * 3.6 : null, maxSpeedKmh: speeds.length >= 2 ? Math.max(...speeds) : null, gpsSamples: samples.length };
+    });
     const item: HistoryItem = {
       date: new Date().toISOString(),
       program: selected?.name ?? "Séance",
       durationSeconds: activeElapsed,
       distanceMeters: Math.round(distance),
       averagePaceSecondsPerKm: pace == null ? null : Math.round(pace),
+      averageSpeedKmh: distance >= 50 && activeElapsed > 0 ? distance / activeElapsed * 3.6 : null,
+      maxSpeedKmh: (() => { const valid = phaseMetrics.flatMap(metric => metric.maxSpeedKmh == null ? [] : [metric.maxSpeedKmh]); return valid.length ? Math.max(...valid) : null; })(),
+      phaseMetrics,
     };
     const old: HistoryItem[] = JSON.parse((await AsyncStorage.getItem(HISTORY_KEY)) || "[]");
     old.unshift(item);
@@ -466,6 +526,131 @@ export default function App() {
 
   return (
     <SafeAreaView style={styles.safe}>
+      <View style={styles.screen}>
+        <ScrollView contentContainerStyle={styles.container}>
+          <Text style={styles.brand}>maria<Text style={{ color: "#E77DA8" }}>run</Text> ✿</Text>
+          <Text style={styles.subtitle}>TON RYTHME, TA COURSE</Text>
+
+          {activeTab === "home" && <>
+            <View style={styles.hero}><Text style={styles.heroSmall}>BIENVENUE MARIA</Text><Text style={styles.heroTitle}>Chaque foulée{"\n"}te fait avancer.</Text><Text style={styles.heroCopy}>Ton espace running, pensé rien que pour toi ♡</Text></View>
+            <Text style={styles.heading}>Ton espace running</Text>
+            <View style={styles.card}>
+              <Text style={styles.programName}>Prête pour ta prochaine séance ?</Text>
+              <Text style={styles.muted}>{programs.length} programme(s) · {history.length} séance(s) enregistrée(s)</Text>
+              <Action title="Créer ou choisir un programme" onPress={() => setActiveTab("programs")} />
+              <Action title="Démarrer une séance" secondary disabled={!selected} onPress={() => setActiveTab("run")} />
+            </View>
+            <Text style={styles.heading}>Dernière séance</Text>
+            {history[0] ? <View style={styles.card}>
+              <Text style={styles.programName}>{history[0].program}</Text>
+              <Text style={styles.muted}>{formatDate(history[0].date)} · {formatDuration(history[0].durationSeconds)}</Text>
+              <View style={styles.statsRow}>
+                <View style={styles.stat}><Text style={styles.statValue}>{(history[0].distanceMeters / 1000).toFixed(2)} km</Text><Text style={styles.muted}>Distance</Text></View>
+                <View style={styles.stat}><Text style={styles.statValue}>{history[0].averageSpeedKmh != null ? history[0].averageSpeedKmh.toFixed(1) : "—"}</Text><Text style={styles.muted}>km/h moy.</Text></View>
+                <View style={styles.stat}><Text style={styles.statValue}>{history[0].maxSpeedKmh != null ? history[0].maxSpeedKmh.toFixed(1) : "—"}</Text><Text style={styles.muted}>km/h max.</Text></View>
+              </View>
+              <Action title="Voir mes statistiques" secondary onPress={() => setActiveTab("stats")} />
+            </View> : <Text style={styles.muted}>Tes premières performances apparaîtront ici.</Text>}
+          </>}
+
+          {activeTab === "programs" && <>
+            <Text style={styles.heading}>Créer un fractionné</Text>
+            <View style={styles.card}>
+              <Field label="Nom du programme" value={name} onChange={setName} />
+              <View style={styles.row}>
+                <Field label="Échauffement (min)" value={warm} onChange={setWarm} numeric />
+                <Field label="Effort (sec)" value={work} onChange={setWork} numeric />
+              </View>
+              <View style={styles.row}>
+                <Field label="Récupération (sec)" value={rest} onChange={setRest} numeric />
+                <Field label="Nombre de tours" value={rounds} onChange={setRounds} numeric />
+              </View>
+              <Field label="Retour au calme (min)" value={cool} onChange={setCool} numeric />
+              <Action title="Enregistrer le programme" onPress={saveProgram} />
+            </View>
+            <Text style={styles.heading}>Mes programmes</Text>
+            {programs.length === 0 ? <Text style={styles.muted}>Crée ton premier entraînement juste au-dessus.</Text> :
+              programs.map(p => <TouchableOpacity key={p.id} style={[styles.program, selected?.id === p.id && styles.selected]} onPress={() => setSelected(p)}>
+                <View style={{ flex: 1 }}><Text style={styles.programName}>{p.name}</Text><Text style={styles.muted}>{p.rounds} tours · {p.work}s effort / {p.rest}s récup</Text></View><Text style={styles.pick}>{selected?.id === p.id ? "CHOISI ✓" : "CHOISIR"}</Text>
+              </TouchableOpacity>)}
+            {selected && <View style={styles.card}><Text style={styles.programName}>Programme sélectionné</Text><Text style={styles.muted}>{selected.name}</Text><Action title="Aller à la course" onPress={() => setActiveTab("run")} /></View>}
+          </>}
+
+          {activeTab === "run" && <>
+            <Text style={styles.heading}>Séance en cours</Text>
+            <View style={styles.card}>
+              <Text style={styles.phase}>{current?.title ?? status}</Text>
+              <Text style={styles.clock}>{running ? clock : "00:00"}</Text>
+              <Text style={styles.muted}>{current?.round ? `Tour ${current.round} / ${selected?.rounds ?? "—"}` : status}</Text>
+              {!running ? <Action title={selected ? "Démarrer ma séance" : "Choisis un programme"} disabled={!selected} onPress={startWorkout} /> :
+                <>
+                  <View style={styles.row}><Action title={paused ? "Reprendre" : "Pause"} onPress={pauseWorkout} /><Action title="Passer" secondary disabled={paused} onPress={skipPhase} /></View>
+                  <Action title="Terminer la séance" secondary onPress={() => Alert.alert("Terminer la séance ?", "Ta séance et les données déjà collectées seront enregistrées.", [{ text: "Continuer", style: "cancel" }, { text: "Terminer", style: "destructive", onPress: () => void finishWorkout() }])} />
+                </>}
+              <Text style={styles.muted}>{gpsStatus}</Text>
+            </View>
+            <View style={styles.card}>
+              <Text style={styles.programName}>Suivi de la séance</Text>
+              <View style={styles.statsRow}>
+                <View style={styles.stat}><Text style={styles.statValue}>{(distanceMeters / 1000).toFixed(2)} km</Text><Text style={styles.muted}>Distance</Text></View>
+                <View style={styles.stat}><Text style={styles.statValue}>{paceText}/km</Text><Text style={styles.muted}>Allure moyenne</Text></View>
+                <View style={styles.stat}><Text style={styles.statValue}>{formatDuration(elapsedSeconds)}</Text><Text style={styles.muted}>Temps réel</Text></View>
+              </View>
+              <Text style={styles.note}>Le suivi GPS nécessite l'autorisation de localisation en arrière-plan. Les sons de transition sont programmés par notifications ; leur diffusion dépend aussi des réglages iOS.</Text>
+            </View>
+            {!selected && <View style={styles.card}><Text style={styles.muted}>Choisis d'abord un programme.</Text><Action title="Voir les programmes" onPress={() => setActiveTab("programs")} /></View>}
+          </>}
+
+          {activeTab === "stats" && <>
+            <Text style={styles.heading}>Statistiques & historique</Text>
+            <View style={styles.card}>
+              <View style={styles.statsRow}>
+                <View style={styles.stat}><Text style={styles.statValue}>{history.length}</Text><Text style={styles.muted}>Séances</Text></View>
+                <View style={styles.stat}><Text style={styles.statValue}>{(history.reduce((sum, item) => sum + item.distanceMeters, 0) / 1000).toFixed(1)} km</Text><Text style={styles.muted}>Distance cumulée</Text></View>
+                <View style={styles.stat}><Text style={styles.statValue}>{history.length ? Math.max(...history.map(item => item.maxSpeedKmh ?? 0)).toFixed(1) : "—"}</Text><Text style={styles.muted}>Vitesse max.</Text></View>
+              </View>
+            </View>
+            {history.length === 0 ? <Text style={styles.muted}>Tes séances apparaîtront ici.</Text> : history.map((item, index) => <>
+              <View key={`${item.date}-${index}`} style={styles.card}>
+                <Text style={styles.programName}>{item.program}</Text>
+                <Text style={styles.muted}>{formatDate(item.date)} · {formatDuration(item.durationSeconds)}</Text>
+                <View style={styles.statsRow}>
+                  <View style={styles.stat}><Text style={styles.statValue}>{(item.distanceMeters / 1000).toFixed(2)} km</Text><Text style={styles.muted}>Distance</Text></View>
+                  <View style={styles.stat}><Text style={styles.statValue}>{item.averageSpeedKmh != null ? item.averageSpeedKmh.toFixed(1) : "—"}</Text><Text style={styles.muted}>km/h moy.</Text></View>
+                  <View style={styles.stat}><Text style={styles.statValue}>{item.maxSpeedKmh != null ? item.maxSpeedKmh.toFixed(1) : "—"}</Text><Text style={styles.muted}>km/h max.</Text></View>
+                </View>
+                {item.phaseMetrics && item.phaseMetrics.length > 0 ? <>
+                  <Text style={styles.historyHeading}>Détail des phases</Text>
+                  {item.phaseMetrics.map((metric, phaseIndex) => <View key={phaseIndex} style={styles.historyItem}>
+                    <Text style={styles.historyName}>{metric.title}{metric.round ? ` · Tour ${metric.round}` : ""}</Text>
+                    <Text style={styles.muted}>{metric.averageSpeedKmh != null ? `${metric.averageSpeedKmh.toFixed(1)} km/h moy.` : "Vitesse indisponible"} · {metric.maxSpeedKmh != null ? `${metric.maxSpeedKmh.toFixed(1)} km/h max.` : "Max. indisponible"} · {(metric.distanceMeters / 1000).toFixed(2)} km</Text>
+                  </View>)}
+                </> : <Text style={styles.note}>Analyse détaillée indisponible pour cette ancienne séance.</Text>}
+              </View>
+            </>)}
+          </>}
+
+          {activeTab === "profile" && <>
+            <Text style={styles.heading}>Profil & paramètres</Text>
+            <View style={styles.card}>
+              <Text style={styles.programName}>Maria Run</Text>
+              <Text style={styles.muted}>Ton rythme, ta course ♡</Text>
+              <Text style={styles.note}>Les programmes et l'historique sont conservés localement sur cet iPhone. Les anciennes séances restent compatibles ; leurs détails GPS ne peuvent pas être reconstruits rétroactivement.</Text>
+            </View>
+          </>}
+        </ScrollView>
+        <View style={styles.tabBar}>
+          {([["home", "Accueil", "⌂"], ["programs", "Programmes", "▤"], ["run", "Course", "▶"], ["stats", "Stats", "▥"], ["profile", "Profil", "♡"]] as const).map(([key, label, glyph]) =>
+            <TouchableOpacity key={key} style={styles.tabButton} onPress={() => setActiveTab(key)}>
+              <Text style={[styles.tabGlyph, activeTab === key && styles.tabActive]}>{glyph}</Text>
+              <Text style={[styles.tabLabel, activeTab === key && styles.tabActive]}>{label}</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+      </View>
+    </SafeAreaView>
+  );
+}
       <ScrollView contentContainerStyle={styles.container}>
         <Text style={styles.brand}>maria<Text style={{ color: "#E77DA8" }}>run</Text> ✿</Text>
         <Text style={styles.subtitle}>TON RYTHME, TA COURSE</Text>
@@ -562,7 +747,9 @@ function Action({ title, onPress, secondary = false, disabled = false }: { title
   return <TouchableOpacity disabled={disabled} onPress={onPress} style={[styles.button, secondary && styles.buttonSecondary, disabled && { opacity: .4 }]}><Text style={[styles.buttonText, secondary && { color: "#A64E78" }]}>{title}</Text></TouchableOpacity>;
 }
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: "#FFF9FC" }, container: { padding: 20, paddingBottom: 50 },
+  safe: { flex: 1, backgroundColor: "#FFF9FC" }, screen: { flex: 1 }, container: { padding: 20, paddingBottom: 28 },
+  tabBar: { flexDirection: "row", backgroundColor: "#FFFFFF", borderTopWidth: 1, borderTopColor: "#F0DCE6", paddingTop: 8, paddingBottom: 8 },
+  tabButton: { flex: 1, alignItems: "center", justifyContent: "center", paddingVertical: 3 }, tabGlyph: { fontSize: 19, color: "#948694" }, tabLabel: { fontSize: 9, color: "#948694", fontWeight: "700", marginTop: 2 }, tabActive: { color: "#C25E8A" },
   brand: { fontSize: 30, fontWeight: "900", letterSpacing: -1, color: "#30283A" }, subtitle: { fontSize: 10, letterSpacing: 2, color: "#948694", marginTop: 1, marginBottom: 18 },
   hero: { backgroundColor: "#E991B4", borderRadius: 24, padding: 22, marginBottom: 24 },
   heroSmall: { fontSize: 11, color: "#FFF", fontWeight: "800", letterSpacing: 1.5 }, heroTitle: { fontSize: 30, lineHeight: 34, color: "#FFF", fontWeight: "900", marginVertical: 10 }, heroCopy: { color: "#FFF", fontSize: 13 },
