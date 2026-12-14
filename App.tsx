@@ -655,69 +655,6 @@ export default function App() {
     </SafeAreaView>
   );
 }
-      <ScrollView contentContainerStyle={styles.container}>
-        <Text style={styles.brand}>maria<Text style={{ color: "#E77DA8" }}>run</Text> ✿</Text>
-        <Text style={styles.subtitle}>TON RYTHME, TA COURSE</Text>
-        <View style={styles.hero}><Text style={styles.heroSmall}>BIENVENUE MARIA</Text><Text style={styles.heroTitle}>Chaque foulée{"\n"}te fait avancer.</Text><Text style={styles.heroCopy}>Ton espace running, pensé rien que pour toi ♡</Text></View>
-
-        <Text style={styles.heading}>Créer un fractionné</Text>
-        <View style={styles.card}>
-          <Field label="Nom du programme" value={name} onChange={setName} />
-          <View style={styles.row}>
-            <Field label="Échauffement (min)" value={warm} onChange={setWarm} numeric />
-            <Field label="Effort (sec)" value={work} onChange={setWork} numeric />
-          </View>
-          <View style={styles.row}>
-            <Field label="Récupération (sec)" value={rest} onChange={setRest} numeric />
-            <Field label="Nombre de tours" value={rounds} onChange={setRounds} numeric />
-          </View>
-          <Field label="Retour au calme (min)" value={cool} onChange={setCool} numeric />
-          <Action title="Enregistrer le programme" onPress={saveProgram} />
-        </View>
-
-        <Text style={styles.heading}>Mes programmes</Text>
-        {programs.length === 0 ? <Text style={styles.muted}>Crée ton premier entraînement juste au-dessus.</Text> :
-          programs.map(p => <TouchableOpacity key={p.id} style={[styles.program, selected?.id === p.id && styles.selected]} onPress={() => setSelected(p)}>
-            <View style={{ flex: 1 }}><Text style={styles.programName}>{p.name}</Text><Text style={styles.muted}>{p.rounds} tours · {p.work}s effort / {p.rest}s récup</Text></View><Text style={styles.pick}>{selected?.id === p.id ? "CHOISI ✓" : "CHOISIR"}</Text>
-          </TouchableOpacity>)}
-
-        <Text style={styles.heading}>Séance en cours</Text>
-        <View style={styles.card}>
-          <Text style={styles.phase}>{current?.title ?? status}</Text>
-          <Text style={styles.clock}>{running ? clock : "00:00"}</Text>
-          <Text style={styles.muted}>{current?.round ? `Tour ${current.round}` : status}</Text>
-          {!running ? <Action title={selected ? "Démarrer ma séance" : "Choisis un programme"} disabled={!selected} onPress={startWorkout} /> :
-            <View style={styles.row}><Action title={paused ? "Reprendre" : "Pause"} onPress={pauseWorkout} /><Action title="Terminer" secondary onPress={finishWorkout} /></View>}
-        </View>
-        <View style={styles.card}>
-          <Text style={styles.programName}>Suivi de la séance</Text>
-          <Text style={styles.muted}>{gpsStatus}</Text>
-          <View style={styles.statsRow}>
-            <View style={styles.stat}><Text style={styles.statValue}>{(distanceMeters / 1000).toFixed(2)} km</Text><Text style={styles.muted}>Distance</Text></View>
-            <View style={styles.stat}><Text style={styles.statValue}>{paceText}/km</Text><Text style={styles.muted}>Allure moyenne</Text></View>
-            <View style={styles.stat}><Text style={styles.statValue}>{formatDuration(elapsedSeconds)}</Text><Text style={styles.muted}>Temps réel</Text></View>
-          </View>
-          <Text style={styles.muted}>Historique enregistré : {historyCount} séance(s)</Text>
-          {history.length > 0 && <View style={styles.historyList}>
-            <Text style={styles.historyHeading}>Dernières séances</Text>
-            {history.slice(0, 5).map((item, index) => {
-              const meters = Number(item.distanceMeters ?? 0);
-              const pace = item.averagePaceSecondsPerKm != null ? formatPace(item.averagePaceSecondsPerKm) : "—";
-              return (
-                <View key={`${item.date}-${index}`} style={styles.historyItem}>
-                  <Text style={styles.historyName}>{item.program}</Text>
-                  <Text style={styles.muted}>{formatDate(item.date)} · {formatDuration(item.durationSeconds)} · {(meters / 1000).toFixed(2)} km · {pace}/km</Text>
-                </View>
-              );
-            })}
-          </View>}
-          <Text style={styles.note}>Le suivi GPS nécessite l'autorisation de localisation en arrière-plan. Les sons de transition sont programmés par notifications ; leur diffusion dépend aussi des réglages iOS.</Text>
-        </View>
-      </ScrollView>
-    </SafeAreaView>
-  );
-}
-
 function distanceBetween(a: Pick<GpsPoint, "latitude" | "longitude">, b: Pick<GpsPoint, "latitude" | "longitude">) {
   const toRad = (degrees: number) => degrees * Math.PI / 180;
   const dLat = toRad(b.latitude - a.latitude);
