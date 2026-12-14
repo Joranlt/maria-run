@@ -370,7 +370,7 @@ export default function App() {
     remainingRef.current = newRemaining;
     setRemaining(newRemaining);
 
-    if (sessionElapsed >= phasesRef.current.reduce((sum, p) => sum + p.seconds, 0)) {
+    if (timelineElapsed >= phasesRef.current.reduce((sum, p) => sum + p.seconds, 0)) {
       void finishWorkout();
     }
   }
@@ -500,7 +500,7 @@ export default function App() {
         if (speed > 0.5 && speed <= 12) { phaseDistance += meters; speeds.push(speed * 3.6); }
       }
       const durationSeconds = Math.max(0, (segment.endAt - segment.startAt) / 1000);
-      return { title: phase?.title ?? "Phase", kind: phase?.kind ?? "work", round: phase?.round, durationSeconds: Math.round(durationSeconds), distanceMeters: Math.round(phaseDistance), averageSpeedKmh: samples.length >= 3 && durationSeconds >= 8 ? phaseDistance / durationSeconds * 3.6 : null, maxSpeedKmh: speeds.length >= 2 ? Math.max(...speeds) : null, gpsSamples: samples.length };
+      return { title: phase?.title ?? "Phase", kind: phase?.kind ?? "work", round: phase?.round, durationSeconds: Math.round(durationSeconds), distanceMeters: Math.round(phaseDistance), averageSpeedKmh: samples.length >= 3 && durationSeconds >= 8 ? phaseDistance / durationSeconds * 3.6 : null, maxSpeedKmh: speeds.length >= 3 ? Math.max(...speeds.slice(0, -2).map((_, index) => (speeds[index] + speeds[index + 1] + speeds[index + 2]) / 3)) : null, gpsSamples: samples.length };
     });
     const item: HistoryItem = {
       date: new Date().toISOString(),
@@ -622,6 +622,8 @@ export default function App() {
                   <View style={styles.stat}><Text style={styles.statValue}>{item.maxSpeedKmh != null ? item.maxSpeedKmh.toFixed(1) : "—"}</Text><Text style={styles.muted}>km/h max.</Text></View>
                 </View>
                 {item.phaseMetrics && item.phaseMetrics.length > 0 ? <>
+                  <Text style={styles.historyHeading}>Maria Coach</Text>
+                  <Text style={styles.muted}>{getPerformanceInsight(item)}</Text>
                   <Text style={styles.historyHeading}>Détail des phases</Text>
                   {item.phaseMetrics.map((metric, phaseIndex) => <View key={phaseIndex} style={styles.historyItem}>
                     <Text style={styles.historyName}>{metric.title}{metric.round ? ` · Tour ${metric.round}` : ""}</Text>
@@ -724,6 +726,19 @@ function distanceBetween(a: Pick<GpsPoint, "latitude" | "longitude">, b: Pick<Gp
   const lat2 = toRad(b.latitude);
   const h = Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
   return 6371000 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+}
+
+function getPerformanceInsight(item: HistoryItem) {
+  const efforts = (item.phaseMetrics ?? []).filter(metric => metric.kind === "work" && metric.averageSpeedKmh != null);
+  if (efforts.length < 3) return "Pas assez de mesures GPS fiables pour analyser la régularité de tes efforts. Garde le GPS activé et laisse quelques secondes entre chaque transition.";
+  const midpoint = Math.ceil(efforts.length / 2);
+  const firstHalf = efforts.slice(0, midpoint).reduce((sum, metric) => sum + (metric.averageSpeedKmh ?? 0), 0) / midpoint;
+  const second = efforts.slice(midpoint);
+  const secondHalf = second.reduce((sum, metric) => sum + (metric.averageSpeedKmh ?? 0), 0) / second.length;
+  const change = ((secondHalf - firstHalf) / firstHalf) * 100;
+  if (change <= -8) return "Tes dernières répétitions ralentissent nettement. Essaie de partir un peu moins vite pour conserver une intensité plus régulière.";
+  if (change >= 8) return "Tu as accéléré sur la deuxième moitié : belle montée en puissance. Vérifie que tu gardes une récupération suffisante.";
+  return "Tes efforts sont plutôt réguliers sur l'ensemble de la séance. Essaie de conserver cette constance sur ton prochain entraînement.";
 }
 
 function formatPace(secondsPerKm: number) {
