@@ -5,12 +5,13 @@ import * as Notifications from "expo-notifications";
 import { setAudioModeAsync, useAudioPlayer } from "expo-audio";
 import * as Location from "expo-location";
 import * as TaskManager from "expo-task-manager";
-import { isSupported, areActivitiesEnabled, startLiveActivity, updateLiveActivity, endLiveActivity } from "react-native-live-activity-kit";
+import { isSupported, areActivitiesEnabled, startLiveActivity, updateLiveActivity, endLiveActivity, getLiveActivityState } from "react-native-live-activity-kit";
 
 const LOCATION_TASK = "maria-run-background-location";
 const STORAGE_KEY = "maria-run-programs-v1";
 const HISTORY_KEY = "maria-run-history-v1";
 const GPS_SESSION_KEY = "maria-run-gps-session-v1";
+const LIVE_ACTIVITY_ID_KEY = "maria-run-live-activity-id-v1";
 const GPS_MIN_ACCURACY_METERS = 65;
 let gpsWriteQueue: Promise<void> = Promise.resolve();
 
@@ -87,6 +88,7 @@ export default function App() {
   const phasesRef = useRef<Phase[]>([]);
   const notificationsRef = useRef<string[]>([]);
   const liveActivityIdRef = useRef<string | null>(null);
+  const liveActivityRestoreInFlightRef = useRef(false);
   const gpsSubscriptionRef = useRef<Location.LocationSubscription | null>(null);
   const workoutStartedAtRef = useRef<number | null>(null);
   const pausedDurationRef = useRef(0);
@@ -235,7 +237,8 @@ export default function App() {
   async function stopGps() {
     gpsSubscriptionRef.current?.remove();
     gpsSubscriptionRef.current = null;
-    await stopGps();
+    const started = await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK).catch(() => false);
+    if (started) await Location.stopLocationUpdatesAsync(LOCATION_TASK).catch(() => {});
   }
 
   async function startGps(resetSession = true) {
@@ -329,6 +332,7 @@ export default function App() {
           },
         });
         liveActivityIdRef.current = activity.id;
+        await AsyncStorage.setItem(LIVE_ACTIVITY_ID_KEY, activity.id);
       } catch {
         setStatus("Séance lancée · activité en direct indisponible.");
       }
@@ -418,9 +422,61 @@ export default function App() {
     return () => clearInterval(id);
   }, [running, paused]);
 
+  async function restoreLiveActivity() {
+    if (Platform.OS !== "ios" || !isSupported || !areActivitiesEnabled() || !running || paused || finishedRef.current) return;
+    if (liveActivityRestoreInFlightRef.current) return;
+    liveActivityRestoreInFlightRef.current = true;
+    try {
+      syncTimerToNow();
+      const phase = phasesRef.current[phaseIndexRef.current];
+      if (!phase || finishedRef.current) return;
+
+      let savedId = liveActivityIdRef.current;
+      if (!savedId) savedId = await AsyncStorage.getItem(LIVE_ACTIVITY_ID_KEY);
+      if (savedId) {
+        const activityState = await getLiveActivityState(savedId).catch(() => "unknown" as const);
+        if (activityState === "active" || activityState === "stale" || activityState === "pending") {
+          liveActivityIdRef.current = savedId;
+          await updateActivityForPhase(phase, phaseIndexRef.current).catch(() => {});
+          return;
+        }
+      }
+
+      // iOS reports a user-swiped Live Activity as dismissed. Create a fresh card
+      // for the current phase without restarting the workout timer.
+      const activity = await startLiveActivity({
+        attributes: { name: selected?.name ?? "Maria Run" },
+        state: {
+          title: phaseLabel(phase),
+          subtitle: phase.round ? `Tour ${phase.round} / ${selected?.rounds ?? "—"}` : "Maria Run",
+          body: phase.kind === "work" ? "Effort intense" : phase.kind === "rest" ? "Récupération" : phase.title,
+          status: phaseStatus(phase),
+          date: Date.now() + remainingRef.current * 1000,
+          progress: phasesRef.current.length > 0
+            ? phasesRef.current.slice(0, phaseIndexRef.current).reduce((sum, item) => sum + item.seconds, 0) /
+              phasesRef.current.reduce((sum, item) => sum + item.seconds, 0)
+            : 0,
+          imageName: "figure.run",
+          tintColorHex: phaseColor(phase),
+          leading: phase.round ? `${phase.round}/${selected?.rounds ?? ""}` : "MARIA",
+          trailing: phase.kind === "work" ? "GO" : phase.kind === "rest" ? "REPOS" : "RUN",
+        },
+      });
+      liveActivityIdRef.current = activity.id;
+      await AsyncStorage.setItem(LIVE_ACTIVITY_ID_KEY, activity.id);
+    } catch {
+      setStatus("Séance en cours · impossible de restaurer l’activité en direct.");
+    } finally {
+      liveActivityRestoreInFlightRef.current = false;
+    }
+  }
+
   useEffect(() => {
     const sub = AppState.addEventListener("change", state => {
-      if (state === "active") syncTimerToNow();
+      if (state === "active") {
+        syncTimerToNow();
+        void restoreLiveActivity();
+      }
     });
     return () => sub.remove();
   }, [running, paused]);
@@ -540,6 +596,7 @@ export default function App() {
       }).catch(() => {});
       liveActivityIdRef.current = null;
     }
+    await AsyncStorage.removeItem(LIVE_ACTIVITY_ID_KEY).catch(() => {});
 
     const started = await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK).catch(() => false);
     if (started) await Location.stopLocationUpdatesAsync(LOCATION_TASK).catch(() => {});
