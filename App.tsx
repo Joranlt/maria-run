@@ -24,7 +24,8 @@ Notifications.setNotificationHandler({
   handleNotification: async () => ({
     shouldShowBanner: true,
     shouldShowList: true,
-    shouldPlaySound: true,
+    // Foreground phase voice is played by expo-audio; avoid a second sound from the banner.
+    shouldPlaySound: false,
     shouldSetBadge: false,
   }),
 });
