@@ -102,6 +102,6 @@
         "android.permission.POST_NOTIFICATIONS"
       ]
     },
-    "icon": "./icon.svg"
+    "icon": "./icon.png"
   }
 }
