@@ -81,6 +81,7 @@ export default function App() {
   const [liveSpeedKmh, setLiveSpeedKmh] = useState<number | null>(null);
   const [gpsSampleCount, setGpsSampleCount] = useState(0);
   const [activeTab, setActiveTab] = useState<"home" | "programs" | "run" | "stats" | "profile">("home");
+  const [expandedHistory, setExpandedHistory] = useState<string | null>(null);
 
   const deadlineRef = useRef<number | null>(null);
   const remainingRef = useRef(0);
@@ -712,7 +713,6 @@ export default function App() {
                   <View style={styles.row}><Action title="Précédent" secondary disabled={paused || phaseIndex <= 0} onPress={previousPhase} /><Action title={paused ? "Reprendre" : "Pause"} onPress={pauseWorkout} /><Action title="Passer" secondary disabled={paused} onPress={skipPhase} /></View>
                   <Action title="Terminer la séance" secondary onPress={() => Alert.alert("Terminer la séance ?", "Ta séance et les données déjà collectées seront enregistrées.", [{ text: "Continuer", style: "cancel" }, { text: "Terminer", style: "destructive", onPress: () => void finishWorkout() }])} />
                 </>}
-              <Text style={styles.muted}>{gpsStatus}{running ? ` · ${gpsSampleCount} points GPS` : ""}</Text>
             </View>
             <View style={styles.card}>
               <Text style={styles.programName}>Suivi de la séance</Text>
@@ -722,40 +722,123 @@ export default function App() {
                 <View style={styles.stat}><Text style={styles.statValue}>{liveSpeedKmh != null ? liveSpeedKmh.toFixed(1) : "—"}</Text><Text style={styles.muted}>km/h</Text></View>
                 <View style={styles.stat}><Text style={styles.statValue}>{formatDuration(elapsedSeconds)}</Text><Text style={styles.muted}>Temps actif</Text></View>
               </View>
-              <Text style={styles.note}>Le suivi GPS commence avec l'autorisation « Lorsque l'app est active ». Pour continuer écran verrouillé, autorise aussi la localisation « Toujours ». L'allure instantanée se stabilise après plusieurs points GPS.</Text>
             </View>
             {!selected && <View style={styles.card}><Text style={styles.muted}>Choisis d'abord un programme.</Text><Action title="Voir les programmes" onPress={() => setActiveTab("programs")} /></View>}
           </>}
 
           {activeTab === "stats" && <>
-            <Text style={styles.heading}>Statistiques & historique</Text>
-            <View style={styles.card}>
-              <View style={styles.statsRow}>
-                <View style={styles.stat}><Text style={styles.statValue}>{history.length}</Text><Text style={styles.muted}>Séances</Text></View>
-                <View style={styles.stat}><Text style={styles.statValue}>{(history.reduce((sum, item) => sum + item.distanceMeters, 0) / 1000).toFixed(1)} km</Text><Text style={styles.muted}>Distance cumulée</Text></View>
-                <View style={styles.stat}><Text style={styles.statValue}>{history.length ? Math.max(...history.map(item => item.maxSpeedKmh ?? 0)).toFixed(1) : "—"}</Text><Text style={styles.muted}>Vitesse max.</Text></View>
-              </View>
-            </View>
-            {history.length === 0 ? <Text style={styles.muted}>Tes séances apparaîtront ici.</Text> : history.map((item, index) => <>
-              <View key={`${item.date}-${index}`} style={styles.card}>
-                <Text style={styles.programName}>{item.program}</Text>
-                <Text style={styles.muted}>{formatDate(item.date)} · {formatDuration(item.durationSeconds)}</Text>
-                <View style={styles.statsRow}>
-                  <View style={styles.stat}><Text style={styles.statValue}>{(item.distanceMeters / 1000).toFixed(2)} km</Text><Text style={styles.muted}>Distance</Text></View>
-                  <View style={styles.stat}><Text style={styles.statValue}>{item.averageSpeedKmh != null ? item.averageSpeedKmh.toFixed(1) : "—"}</Text><Text style={styles.muted}>km/h moy.</Text></View>
-                  <View style={styles.stat}><Text style={styles.statValue}>{item.maxSpeedKmh != null ? item.maxSpeedKmh.toFixed(1) : "—"}</Text><Text style={styles.muted}>km/h max.</Text></View>
+            <Text style={styles.heading}>Tes statistiques</Text>
+            {(() => {
+              const totalDistance = history.reduce((sum, item) => sum + item.distanceMeters, 0);
+              const totalDuration = history.reduce((sum, item) => sum + item.durationSeconds, 0);
+              const pacedSessions = history.filter(item => item.averagePaceSecondsPerKm != null && item.distanceMeters >= 100);
+              const averagePace = pacedSessions.length
+                ? pacedSessions.reduce((sum, item) => sum + (item.averagePaceSecondsPerKm ?? 0), 0) / pacedSessions.length
+                : null;
+              const bestPace = pacedSessions.length
+                ? Math.min(...pacedSessions.map(item => item.averagePaceSecondsPerKm ?? Infinity))
+                : null;
+              const weeks = Array.from({ length: 6 }, (_, index) => {
+                const weekStart = new Date();
+                weekStart.setHours(0, 0, 0, 0);
+                weekStart.setDate(weekStart.getDate() - ((weekStart.getDay() + 6) % 7) - (5 - index) * 7);
+                const weekEnd = new Date(weekStart);
+                weekEnd.setDate(weekEnd.getDate() + 7);
+                const distance = history.filter(item => {
+                  const date = new Date(item.date);
+                  return date >= weekStart && date < weekEnd;
+                }).reduce((sum, item) => sum + item.distanceMeters, 0);
+                return { label: weekStart.toLocaleDateString("fr-FR", { day: "2-digit", month: "short" }).replace(".", ""), distance };
+              });
+              const maxWeek = Math.max(1, ...weeks.map(week => week.distance));
+              return <>
+                <View style={styles.card}>
+                  <Text style={styles.programName}>Vue d'ensemble</Text>
+                  <View style={styles.statsGrid}>
+                    <View style={styles.analyticsMetric}><Text style={styles.analyticsValue}>{history.length}</Text><Text style={styles.analyticsLabel}>Séances</Text></View>
+                    <View style={styles.analyticsMetric}><Text style={styles.analyticsValue}>{(totalDistance / 1000).toFixed(1)} km</Text><Text style={styles.analyticsLabel}>Distance totale</Text></View>
+                    <View style={styles.analyticsMetric}><Text style={styles.analyticsValue}>{formatDuration(totalDuration)}</Text><Text style={styles.analyticsLabel}>Temps de course</Text></View>
+                    <View style={styles.analyticsMetric}><Text style={styles.analyticsValue}>{averagePace != null ? formatPace(averagePace) : "—"}</Text><Text style={styles.analyticsLabel}>Allure moyenne /km</Text></View>
+                  </View>
+                  <View style={styles.analyticsDivider} />
+                  <View style={styles.statsRow}>
+                    <View style={styles.stat}><Text style={styles.statValue}>{bestPace != null ? formatPace(bestPace) : "—"}</Text><Text style={styles.muted}>Meilleure allure moyenne</Text></View>
+                    <View style={styles.stat}><Text style={styles.statValue}>{history.filter(item => item.distanceMeters > 0).length}</Text><Text style={styles.muted}>Séances avec distance</Text></View>
+                  </View>
                 </View>
-                {item.phaseMetrics && item.phaseMetrics.length > 0 ? <>
-                  <Text style={styles.historyHeading}>Maria Coach</Text>
-                  <Text style={styles.muted}>{getPerformanceInsight(item)}</Text>
-                  <Text style={styles.historyHeading}>Détail des phases</Text>
-                  {item.phaseMetrics.map((metric, phaseIndex) => <View key={phaseIndex} style={styles.historyItem}>
-                    <Text style={styles.historyName}>{metric.title}{metric.round ? ` · Tour ${metric.round}` : ""}</Text>
-                    <Text style={styles.muted}>{metric.averageSpeedKmh != null ? `${metric.averageSpeedKmh.toFixed(1)} km/h moy.` : "Vitesse indisponible"} · {metric.maxSpeedKmh != null ? `${metric.maxSpeedKmh.toFixed(1)} km/h max.` : "Max. indisponible"} · {(metric.distanceMeters / 1000).toFixed(2)} km</Text>
-                  </View>)}
-                </> : <Text style={styles.note}>Analyse détaillée indisponible pour cette ancienne séance.</Text>}
-              </View>
-            </>)}
+
+                <View style={styles.card}>
+                  <Text style={styles.programName}>Volume hebdomadaire</Text>
+                  <Text style={styles.muted}>Distance parcourue · 6 dernières semaines</Text>
+                  <View style={styles.weekChart}>
+                    {weeks.map((week, index) => <View key={week.label + index} style={styles.weekColumn}>
+                      <Text style={styles.weekValue}>{week.distance > 0 ? (week.distance / 1000).toFixed(1) : "—"}</Text>
+                      <View style={styles.weekTrack}>
+                        <View style={[styles.weekBar, { height: Math.max(4, (week.distance / maxWeek) * 104), opacity: week.distance > 0 ? 1 : 0.22 }]} />
+                      </View>
+                      <Text style={styles.weekLabel}>{week.label}</Text>
+                    </View>)}
+                  </View>
+                </View>
+
+                <Text style={styles.heading}>Historique des séances</Text>
+                {history.length === 0 ? <Text style={styles.muted}>Tes séances apparaîtront ici.</Text> : history.map((item, index) => {
+                  const itemKey = item.date + "-" + index;
+                  const expanded = expandedHistory === itemKey;
+                  const validPhases = (item.phaseMetrics ?? []).filter(metric => metric.kind === "work" && metric.averageSpeedKmh != null && metric.distanceMeters >= 5);
+                  return <View key={itemKey} style={styles.card}>
+                    <TouchableOpacity activeOpacity={0.8} onPress={() => setExpandedHistory(expanded ? null : itemKey)}>
+                      <View style={styles.historyTopRow}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.programName}>{item.program}</Text>
+                          <Text style={styles.muted}>{formatDate(item.date)} · {formatDuration(item.durationSeconds)}</Text>
+                        </View>
+                        <Text style={styles.historyChevron}>{expanded ? "−" : "+"}</Text>
+                      </View>
+                      <View style={styles.statsRow}>
+                        <View style={styles.stat}><Text style={styles.statValue}>{(item.distanceMeters / 1000).toFixed(2)} km</Text><Text style={styles.muted}>Distance</Text></View>
+                        <View style={styles.stat}><Text style={styles.statValue}>{item.averagePaceSecondsPerKm != null ? formatPace(item.averagePaceSecondsPerKm) : "—"}</Text><Text style={styles.muted}>Allure /km</Text></View>
+                        <View style={styles.stat}><Text style={styles.statValue}>{formatDuration(item.durationSeconds)}</Text><Text style={styles.muted}>Durée</Text></View>
+                      </View>
+                    </TouchableOpacity>
+                    {expanded && <>
+                      <View style={styles.analyticsDivider} />
+                      <Text style={styles.historyHeading}>Détail des phases</Text>
+                      {(item.phaseMetrics ?? []).length === 0 ? <Text style={styles.muted}>Aucun détail de phase disponible pour cette séance.</Text> :
+                        (item.phaseMetrics ?? []).map((metric, phaseIndex) => {
+                          const pace = metric.averageSpeedKmh != null && metric.averageSpeedKmh > 0
+                            ? formatPace(3600 / metric.averageSpeedKmh)
+                            : "—";
+                          const isEffort = metric.kind === "work";
+                          return <View key={phaseIndex} style={styles.phaseAnalyticsRow}>
+                            <View style={[styles.phaseDot, { backgroundColor: isEffort ? "#E77DA8" : "#A995D8" }]} />
+                            <View style={{ flex: 1 }}>
+                              <Text style={styles.historyName}>{metric.title}{metric.round ? " · Tour " + metric.round : ""}</Text>
+                              <Text style={styles.muted}>{formatDuration(metric.durationSeconds)} · {(metric.distanceMeters / 1000).toFixed(2)} km</Text>
+                            </View>
+                            <View style={styles.phasePace}>
+                              <Text style={styles.phasePaceValue}>{pace}</Text>
+                              <Text style={styles.analyticsLabel}>min/km</Text>
+                            </View>
+                          </View>;
+                        })}
+                      {validPhases.length >= 2 && <>
+                        <Text style={styles.historyHeading}>Comparaison des efforts</Text>
+                        {validPhases.map((metric, phaseIndex) => {
+                          const fastest = Math.max(...validPhases.map(phase => phase.averageSpeedKmh ?? 0));
+                          const ratio = fastest > 0 ? (metric.averageSpeedKmh ?? 0) / fastest : 0;
+                          return <View key={phaseIndex} style={styles.effortBarRow}>
+                            <Text style={styles.effortBarLabel}>#{metric.round ?? phaseIndex + 1}</Text>
+                            <View style={styles.effortBarTrack}><View style={[styles.effortBarFill, { width: Math.max(3, ratio * 100) + "%" }]} /></View>
+                            <Text style={styles.effortBarValue}>{formatPace(3600 / (metric.averageSpeedKmh ?? 1))}</Text>
+                          </View>;
+                        })}
+                      </>}
+                    </>}
+                  </View>;
+                })}
+              </>;
+            })()}
           </>}
 
           {activeTab === "profile" && <>
@@ -848,4 +931,27 @@ const styles = StyleSheet.create({
   historyHeading: { fontSize: 12, fontWeight: "900", color: "#30283A", marginBottom: 8 },
   historyItem: { paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: "#F7EAF0" },
   historyName: { fontSize: 13, fontWeight: "800", color: "#30283A" },
+  statsGrid: { flexDirection: "row", flexWrap: "wrap", marginTop: 16, rowGap: 18 },
+  analyticsMetric: { width: "50%", paddingRight: 8 },
+  analyticsValue: { fontSize: 24, fontWeight: "900", color: "#30283A", letterSpacing: -0.5 },
+  analyticsLabel: { fontSize: 10, color: "#948694", fontWeight: "700", marginTop: 4 },
+  analyticsDivider: { height: 1, backgroundColor: "#F0DCE6", marginVertical: 14 },
+  weekChart: { height: 160, flexDirection: "row", alignItems: "flex-end", justifyContent: "space-between", marginTop: 18 },
+  weekColumn: { flex: 1, alignItems: "center", justifyContent: "flex-end", height: "100%" },
+  weekValue: { fontSize: 9, color: "#8A8190", marginBottom: 5 },
+  weekTrack: { height: 108, width: 22, justifyContent: "flex-end", backgroundColor: "#FBF2F7", borderRadius: 8, overflow: "hidden" },
+  weekBar: { width: "100%", backgroundColor: "#D77AA5", borderRadius: 8, minHeight: 4 },
+  weekLabel: { fontSize: 9, color: "#8A8190", marginTop: 7 },
+  historyTopRow: { flexDirection: "row", alignItems: "center" },
+  historyChevron: { fontSize: 25, fontWeight: "500", color: "#C25E8A", paddingHorizontal: 8 },
+  phaseAnalyticsRow: { flexDirection: "row", alignItems: "center", paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: "#F7EAF0", gap: 9 },
+  phaseDot: { width: 8, height: 8, borderRadius: 4 },
+  phasePace: { alignItems: "flex-end", minWidth: 58 },
+  phasePaceValue: { fontSize: 16, fontWeight: "900", color: "#30283A" },
+  effortBarRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 9 },
+  effortBarLabel: { width: 25, fontSize: 11, fontWeight: "800", color: "#8A8190" },
+  effortBarTrack: { flex: 1, height: 9, borderRadius: 8, backgroundColor: "#F7EAF0", overflow: "hidden" },
+  effortBarFill: { height: "100%", borderRadius: 8, backgroundColor: "#E77DA8" },
+  effortBarValue: { width: 52, textAlign: "right", fontSize: 11, fontWeight: "800", color: "#30283A" },
+
 });
