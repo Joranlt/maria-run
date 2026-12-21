@@ -17,12 +17,14 @@ FONCTIONNALITÉS
 
 DONNÉES ET AUTORISATIONS
 ------------------------
-Les programmes, l'historique et les échantillons GPS de la séance en cours sont
-stockés localement sur l'appareil. Le GPS est utilisé pendant une séance active.
-L'autorisation de localisation en arrière-plan permet de poursuivre le suivi lorsque
-l'écran est verrouillé. Les notifications servent aux rappels de transition et de fin
-de séance. Le refus de ces autorisations ne doit pas empêcher l'utilisation du
-chronomètre et des programmes.
+Les programmes et l'historique agrégé sont stockés localement sur l'appareil.
+Les coordonnées GPS brutes sont conservées temporairement pendant une séance puis
+supprimées après l'enregistrement de ses statistiques. Si l'application est interrompue
+avant la fin, ces données temporaires sont supprimées au démarrage de la séance suivante.
+Le GPS est utilisé pendant une séance active ; l'autorisation de localisation en arrière-
+plan permet de poursuivre le suivi lorsque l'écran est verrouillé. Les notifications
+servent aux rappels de transition et de fin de séance. Le refus de ces autorisations ne
+doit pas empêcher l'utilisation du chronomètre et des programmes.
 
 Avant publication, renseigner une politique de confidentialité accessible depuis
 l'application et dans les métadonnées App Store Connect, décrivant notamment les
