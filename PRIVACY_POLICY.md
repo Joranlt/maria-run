@@ -4,11 +4,9 @@
 
 ## 1. Responsable du traitement et contact
 
-Maria Run est une application de course à pied. Pour toute question relative à cette politique, à tes données personnelles ou à l'exercice de tes droits, contacte :
+Maria Run est une application de course à pied éditée à titre individuel par **Joran Laot**, qui est le responsable du traitement des données personnelles traitées par l'application. Pour toute question relative à cette politique, à tes données personnelles ou à l'exercice de tes droits, contacte :
 
 **laot.joran@gmail.com**
-
-L'identité et les coordonnées complètes de l'éditeur responsable du traitement devront être indiquées dans les informations de publication de l'application avant sa mise à disposition au public.
 
 ## 2. Données traitées
 
