@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, AppState, Platform, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { Alert, AppState, Linking, Platform, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Notifications from "expo-notifications";
 import { setAudioModeAsync, useAudioPlayer } from "expo-audio";
@@ -851,6 +851,13 @@ export default function App() {
               <Text style={styles.programName}>Maria Run</Text>
               <Text style={styles.muted}>Ton rythme, ta course ♡</Text>
               <Text style={styles.note}>Les programmes et l'historique sont conservés localement sur cet iPhone. Les anciennes séances restent compatibles ; leurs détails GPS ne peuvent pas être reconstruits rétroactivement.</Text>
+            </View>
+            <View style={styles.card}>
+              <Text style={styles.programName}>Confidentialité</Text>
+              <Text style={styles.muted}>Les programmes, statistiques et données GPS de la séance en cours sont enregistrés sur ton appareil. Maria Run ne propose pas de compte ni de synchronisation vers un serveur Maria Run.</Text>
+              <Text style={styles.note}>Pour consulter la politique complète, contacte-nous ou ouvre le document public.</Text>
+              <Action title="Lire la politique de confidentialité" secondary onPress={() => Linking.openURL("https://github.com/Joranlt/maria-run/blob/main/PRIVACY_POLICY.md").catch(() => {})} />
+              <Action title="Contacter la confidentialité" secondary onPress={() => Linking.openURL("mailto:laot.joran@gmail.com?subject=Maria%20Run%20-%20Confidentialit%C3%A9").catch(() => {})} />
             </View>
           </>}
         </ScrollView>
