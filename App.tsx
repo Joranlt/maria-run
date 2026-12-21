@@ -645,6 +645,11 @@ export default function App() {
     await AsyncStorage.setItem(HISTORY_KEY, JSON.stringify(old));
     setHistory(old);
     setHistoryCount(old.length);
+    // Raw GPS samples are only needed to calculate this workout. Keep the
+    // aggregated history, then remove precise coordinates from local storage.
+    await AsyncStorage.removeItem(GPS_SESSION_KEY).catch(() => {});
+    setGpsSampleCount(0);
+    setLiveSpeedKmh(null);
     setStatus("Bravo Maria, séance terminée ♡");
   }
 
