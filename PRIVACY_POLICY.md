@@ -34,7 +34,9 @@ Lorsque le traitement repose sur une autorisation du système (notamment la loca
 
 ## 5. Durée de conservation et suppression
 
-Les données locales sont conservées sur l'appareil jusqu'à leur suppression par l'utilisateur ou jusqu'à la suppression des données de l'application. Les échantillons GPS bruts sont utilisés pour la séance en cours ; l'historique conserve principalement des résultats agrégés de séance.
+Les programmes et l'historique des séances (résultats agrégés, sans parcours GPS détaillé) restent stockés localement sur l'appareil jusqu'à leur suppression par l'utilisateur ou jusqu'à la suppression des données de l'application.
+
+Pendant une séance, les coordonnées GPS et leurs horodatages sont enregistrés temporairement sur l'appareil afin de calculer la distance, l'allure et les statistiques par phase. À la finalisation normale de la séance, l'application enregistre les résultats agrégés dans l'historique puis supprime les échantillons GPS bruts. Si l'application est interrompue ou fermée de manière inattendue avant cette finalisation, les échantillons temporaires peuvent rester stockés localement ; ils sont effacés au démarrage d'une nouvelle séance ou lors de la suppression des données de l'application.
 
 La désinstallation de l'application peut supprimer les données locales associées, selon le fonctionnement du système et des sauvegardes de l'appareil. Pour toute demande ou question, écris à **laot.joran@gmail.com**.
 
