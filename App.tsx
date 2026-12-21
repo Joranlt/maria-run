@@ -856,7 +856,7 @@ export default function App() {
               <Text style={styles.programName}>Confidentialité</Text>
               <Text style={styles.muted}>Les programmes, statistiques et données GPS de la séance en cours sont enregistrés sur ton appareil. Maria Run ne propose pas de compte ni de synchronisation vers un serveur Maria Run.</Text>
               <Text style={styles.note}>Pour consulter la politique complète, contacte-nous ou ouvre le document public.</Text>
-              <Action title="Lire la politique de confidentialité" secondary onPress={() => Linking.openURL("https://github.com/Joranlt/maria-run/blob/main/PRIVACY_POLICY.md").catch(() => {})} />
+              <Action title="Lire la politique de confidentialité" secondary onPress={() => Linking.openURL("https://raw.githubusercontent.com/Joranlt/maria-run/feat/analytics-v3/PRIVACY_POLICY.md").catch(() => {})} />
               <Action title="Contacter la confidentialité" secondary onPress={() => Linking.openURL("mailto:laot.joran@gmail.com?subject=Maria%20Run%20-%20Confidentialit%C3%A9").catch(() => {})} />
             </View>
           </>}
