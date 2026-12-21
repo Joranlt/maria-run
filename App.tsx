@@ -114,7 +114,6 @@ export default function App() {
         setHistory(parsedHistory);
         setHistoryCount(parsedHistory.length);
       }
-      await Notifications.requestPermissionsAsync();
       await setAudioModeAsync({
         playsInSilentMode: true,
         shouldPlayInBackground: true,
@@ -290,9 +289,13 @@ export default function App() {
     const sequence = makePhases(selected);
     if (!sequence.length) return;
 
-    // Ask for location permission before the workout clock starts. Declining GPS
-    // must not prevent interval training from working.
+    // Permissions are requested only when the user explicitly starts a workout.
+    // GPS remains optional: refusing location never blocks the interval timer.
     await startGps().catch(() => setGpsStatus("GPS indisponible"));
+    const notificationPermissions = await Notifications.getPermissionsAsync().catch(() => ({ granted: false }));
+    if (!notificationPermissions.granted) {
+      await Notifications.requestPermissionsAsync().catch(() => ({ granted: false }));
+    }
 
     phasesRef.current = sequence;
     phaseIndexRef.current = 0;
@@ -599,8 +602,9 @@ export default function App() {
     }
     await AsyncStorage.removeItem(LIVE_ACTIVITY_ID_KEY).catch(() => {});
 
-    const started = await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK).catch(() => false);
-    if (started) await Location.stopLocationUpdatesAsync(LOCATION_TASK).catch(() => {});
+    // Stop both the foreground watcher and the background task before reading
+    // the final GPS samples, so no subscription survives a completed workout.
+    await stopGps().catch(() => {});
     const { points, distance } = await readGpsDistance().catch(() => ({ points: [] as GpsPoint[], distance: 0 }));
     setDistanceMeters(distance);
     setElapsedSeconds(activeElapsed);
