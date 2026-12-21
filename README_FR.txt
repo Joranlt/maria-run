@@ -1,36 +1,42 @@
-MARIA RUN — VERSION DE DÉPART
-=============================
+MARIA RUN — APPLICATION MOBILE
+==============================
 
-Cette version est une application web installable (PWA), pensée pour iPhone.
-Elle permet de :
-- créer et enregistrer des programmes de fractionné ;
-- configurer échauffement, effort, récupération, répétitions et retour au calme ;
-- lancer un chronomètre avec annonces vocales et bips lorsque la page reste active ;
-- enregistrer une distance GPS et une allure estimée pendant que la page fonctionne ;
-- consulter un historique local des séances.
+Maria Run est une application mobile Expo/React Native destinée au suivi des séances
+de fractionné et de course.
 
-IMPORTANT — LIMITES DE CETTE VERSION
-------------------------------------
-Ceci est une première version web installable, pas encore une application iOS native.
-Sur iPhone, iOS peut suspendre une PWA lorsqu'elle passe en arrière-plan ou lorsque
-l'écran est verrouillé. Les sons, annonces vocales et le GPS ne sont donc PAS garantis
-en écran verrouillé. Pour garantir cela, il faudra ensuite porter le chronomètre et
-le suivi GPS en Swift natif (AVAudioSession + CoreLocation en arrière-plan).
+FONCTIONNALITÉS
+---------------
+- Création et sauvegarde de programmes personnalisés : échauffement, effort,
+  récupération, répétitions et retour au calme.
+- Chronomètre de séance avec pause, reprise et navigation entre les phases.
+- Annonces audio et notifications locales avec sons personnalisés.
+- Suivi GPS de la distance et de l'allure, y compris lorsque l'écran est verrouillé
+  après autorisation de localisation en arrière-plan.
+- Activité en direct iOS pendant une séance, sur les appareils compatibles.
+- Historique local des séances et statistiques détaillées par phase.
 
-INSTALLATION SUR IPHONE
------------------------
-1. Héberger le contenu de ce dossier sur une adresse HTTPS (par exemple GitHub Pages).
-2. Sur l'iPhone de Maria, ouvrir l'adresse dans Safari.
-3. Appuyer sur Partager, puis "Sur l'écran d'accueil".
-4. Confirmer "Ajouter". L'icône Maria Run apparaît sur son écran d'accueil.
+DONNÉES ET AUTORISATIONS
+------------------------
+Les programmes et l'historique agrégé sont stockés localement sur l'appareil.
+Les coordonnées GPS brutes sont conservées temporairement pendant une séance puis
+supprimées après l'enregistrement de ses statistiques. Si l'application est interrompue
+avant la fin, ces données temporaires sont supprimées au démarrage de la séance suivante.
+Le GPS est utilisé pendant une séance active ; l'autorisation de localisation en arrière-
+plan permet de poursuivre le suivi lorsque l'écran est verrouillé. Les notifications
+servent aux rappels de transition et de fin de séance. Le refus de ces autorisations ne
+doit pas empêcher l'utilisation du chronomètre et des programmes.
 
-Les données sont stockées dans le navigateur de cet iPhone. Elles ne sont pas synchronisées
-avec un autre appareil. Ne pas effacer les données du site si l'on souhaite conserver
-l'historique.
+Avant publication, renseigner une politique de confidentialité accessible depuis
+l'application et dans les métadonnées App Store Connect, décrivant notamment les
+données GPS, leur finalité, leur conservation et les modalités de suppression.
 
-POUR LE DÉVELOPPEMENT NATIF ULTÉRIEUR
-------------------------------------
-La compilation et la signature d'une app iOS native nécessitent macOS/Xcode, en local
-ou via un service de compilation macOS. Pour installer une app native sur l'iPhone d'une
-autre personne hors App Store, il faudra choisir une méthode de distribution Apple
-et vérifier les exigences de compte, d'appareils et de certificats en vigueur.
+DÉVELOPPEMENT
+-------------
+- Installer les dépendances : `npm ci`
+- Vérifier TypeScript : `npm run typecheck`
+- Démarrer Expo : `npm start`
+- Générer une version iOS de production : `eas build --platform ios --profile production`
+
+Les fonctions natives (GPS en arrière-plan, audio, notifications et Live Activities)
+doivent être vérifiées sur un iPhone avec une build de développement ou TestFlight.
+Expo Go ne suffit pas pour valider l'ensemble des modules natifs.
